@@ -3,8 +3,8 @@
     {
       id: 'tpl_bgd4',
       name: 'Phiếu BGD 4MĐ',
-      pdfFile: 'templates/Phiếu BGD 4MĐ.pdf',
-      previewImg: 'templates/preview_bgd4.jpg',
+      pdfFile: './templates/Phiếu BGD 4MĐ.pdf',
+      previewImg: './templates/preview_bgd4.jpg',
       description: 'Phiếu chuẩn Bộ GD&ĐT (40 câu P.I · 8 câu P.II · 6 câu P.III · SBD 8 số · Mã đề 3/4 số)',
       builtin: true, maxP1: 40, maxP2: 8, maxP3: 6,
       defaultRelCorners: [{ x: 0.0319, y: 0.0184 }, { x: 0.9731, y: 0.0180 }, { x: 0.9731, y: 0.9698 }, { x: 0.0319, y: 0.9698 }],
@@ -40,8 +40,8 @@
     {
       id: 'tpl_qm2025',
       name: 'Phiếu QM2025 4MĐ',
-      pdfFile: 'templates/Phiếu QM2025 4MĐ.pdf',
-      previewImg: 'templates/preview_qm2025.jpg',
+      pdfFile: './templates/Phiếu QM2025 4MĐ.pdf',
+      previewImg: './templates/preview_qm2025.jpg',
       description: 'Phiếu QM2025 chuẩn 4 mã đề (40 câu P.I · 8 câu P.II · 6 câu P.III · SBD 8 số · Mã đề 3/4 số)',
       builtin: true, maxP1: 40, maxP2: 8, maxP3: 6,
       defaultRelCorners: [{ x: 0.0571, y: 0.0589 }, { x: 0.9418, y: 0.0589 }, { x: 0.9418, y: 0.9407 }, { x: 0.0571, y: 0.9407 }],
@@ -77,8 +77,8 @@
     {
       id: 'tpl_tnmaker',
       name: 'Phiếu TNMaker 4MĐ',
-      pdfFile: 'templates/Phiếu TNMaker 4MĐ.pdf',
-      previewImg: 'templates/preview_tnmaker.jpg',
+      pdfFile: './templates/Phiếu TNMaker 4MĐ.pdf',
+      previewImg: './templates/preview_tnmaker.jpg',
       description: 'Phiếu TNMaker chuẩn 4 mã đề (40 câu P.I · 8 câu P.II · 6 câu P.III · SBD 8 số · Mã đề 3/4 số)',
       builtin: true, maxP1: 40, maxP2: 8, maxP3: 6,
       defaultRelCorners: [{ x: 0.0622, y: 0.0428 }, { x: 0.9373, y: 0.0428 }, { x: 0.9373, y: 0.9572 }, { x: 0.0622, y: 0.9572 }],
@@ -114,8 +114,8 @@
     {
       id: 'tpl_hsg',
       name: 'Phiếu HSG (40.16.12)',
-      pdfFile: 'templates/Phiếu HSG (40.16.12).pdf',
-      previewImg: 'templates/preview_hsg.jpg',
+      pdfFile: './templates/Phiếu HSG (40.16.12).pdf',
+      previewImg: './templates/preview_hsg.jpg',
       description: 'Phiếu Học sinh giỏi (40 câu P.I · 16 câu P.II · 12 câu P.III · SBD 8 số · Mã đề 3/4 số)',
       builtin: true, maxP1: 40, maxP2: 16, maxP3: 12,
       defaultRelCorners: [{ x: 0.0571, y: 0.0696 }, { x: 0.9418, y: 0.0696 }, { x: 0.9418, y: 0.9513 }, { x: 0.0571, y: 0.9513 }],
@@ -165,6 +165,44 @@
         { cols: [0.9140, 0.9382, 0.9628, 0.9870], rows: [0.7788, 0.7960, 0.8132, 0.8304, 0.8475, 0.8650, 0.8825, 0.8997, 0.9169, 0.9344, 0.9514, 0.9687] }
       ]
     }
+    ,
+    {
+      id: 'tpl_trungcap_catphach',
+      name: 'Mẫu Trung Cấp Công nghệ và Du Lịch',
+      pdfFile: '',
+      previewImg: './templates/preview_trungcap_catphach.jpg',
+      description: 'Mẫu Trung Cấp Công nghệ và Du Lịch — Phiếu đầy đủ (40 câu P.I · 8 câu P.II · 6 câu P.III · Mã đề 4 số · AI đọc Họ tên/SBD/Lớp)',
+      builtin: true, maxP1: 40, maxP2: 8, maxP3: 6, hasSbdGrid: false,
+      defaultRelCorners: [{ x: 0.0410, y: 0.1330 }, { x: 0.9570, y: 0.1330 }, { x: 0.9570, y: 0.9550 }, { x: 0.0410, y: 0.9550 }],
+      bubbleR: 0.0074, sbdR: 0.0064,
+      sbdCols: [],
+      codeCols4: [0.9103, 0.9311, 0.9514, 0.9726],
+      headerRows: [0.0761, 0.0970, 0.1179, 0.1387, 0.1596, 0.1805, 0.2014, 0.2222, 0.2431, 0.2640],
+      p1Blocks: [
+        { cols: [0.0838, 0.1325, 0.1810, 0.2295], rows: [0.3732, 0.3896, 0.4060, 0.4225, 0.4389, 0.4553, 0.4717, 0.4882, 0.5046, 0.5210] },
+        { cols: [0.3260, 0.3735, 0.4210, 0.4682], rows: [0.3732, 0.3896, 0.4060, 0.4225, 0.4389, 0.4553, 0.4717, 0.4882, 0.5046, 0.5210] },
+        { cols: [0.5610, 0.6078, 0.6548, 0.7016], rows: [0.3732, 0.3896, 0.4060, 0.4225, 0.4389, 0.4553, 0.4717, 0.4882, 0.5046, 0.5210] },
+        { cols: [0.7975, 0.8448, 0.8920, 0.9385], rows: [0.3732, 0.3896, 0.4060, 0.4225, 0.4389, 0.4553, 0.4717, 0.4882, 0.5046, 0.5210] }
+      ],
+      p2Questions: [
+        { cols: [0.0800, 0.1272], rows: [0.6169, 0.6331, 0.6493, 0.6641] },
+        { cols: [0.1770, 0.2244], rows: [0.6169, 0.6331, 0.6493, 0.6641] },
+        { cols: [0.3264, 0.3714], rows: [0.6169, 0.6331, 0.6493, 0.6641] },
+        { cols: [0.4211, 0.4672], rows: [0.6169, 0.6331, 0.6493, 0.6641] },
+        { cols: [0.5610, 0.6087], rows: [0.6169, 0.6331, 0.6493, 0.6641] },
+        { cols: [0.6575, 0.7050], rows: [0.6169, 0.6331, 0.6493, 0.6641] },
+        { cols: [0.8004, 0.8475], rows: [0.6169, 0.6331, 0.6493, 0.6641] },
+        { cols: [0.8955, 0.9420], rows: [0.6169, 0.6331, 0.6493, 0.6641] }
+      ],
+      p3Questions: [
+        { cols: [0.0719, 0.1041, 0.1370, 0.1702], rows: [0.7613, 0.7775, 0.7951, 0.8113, 0.8289, 0.8451, 0.8613, 0.8775, 0.8937, 0.9085, 0.9261, 0.9423] },
+        { cols: [0.2238, 0.2572, 0.2909, 0.3244], rows: [0.7613, 0.7775, 0.7951, 0.8113, 0.8289, 0.8451, 0.8613, 0.8775, 0.8937, 0.9085, 0.9261, 0.9423] },
+        { cols: [0.3787, 0.4120, 0.4454, 0.4777], rows: [0.7613, 0.7775, 0.7951, 0.8113, 0.8289, 0.8451, 0.8613, 0.8775, 0.8937, 0.9085, 0.9261, 0.9423] },
+        { cols: [0.5322, 0.5662, 0.5994, 0.6320], rows: [0.7613, 0.7775, 0.7951, 0.8113, 0.8289, 0.8451, 0.8613, 0.8775, 0.8937, 0.9085, 0.9261, 0.9423] },
+        { cols: [0.6861, 0.7194, 0.7522, 0.7854], rows: [0.7613, 0.7775, 0.7951, 0.8113, 0.8289, 0.8451, 0.8613, 0.8775, 0.8937, 0.9085, 0.9261, 0.9423] },
+        { cols: [0.8392, 0.8716, 0.9045, 0.9370], rows: [0.7613, 0.7775, 0.7951, 0.8113, 0.8289, 0.8451, 0.8613, 0.8775, 0.8937, 0.9085, 0.9261, 0.9423] }
+      ]
+    }
   ];
 
   function linspace(a, b, n) {
@@ -175,35 +213,62 @@
   }
 
   function buildCustomTemplateDef(cfg) {
-    const p1ColsCount = Math.max(1, Number(cfg.p1BlockCount) || 2);
+    const p1ColsCount = Math.max(1, Number(cfg.p1BlockCount) || 4);
     const p1Count = Math.max(1, Number(cfg.maxP1) || 40);
     const rowsPerBlock = Math.ceil(p1Count / p1ColsCount);
-    const p1Box = cfg.p1Box || { x0: 0.08, y0: 0.36, x1: 0.92, y1: 0.92 };
-    const p1Blocks = [];
-    const blockGap = p1ColsCount > 1 ? 0.06 : 0;
-    const blockW = (p1Box.x1 - p1Box.x0 - blockGap * (p1ColsCount - 1)) / p1ColsCount;
-    const rowYs = linspace(p1Box.y0, p1Box.y1, rowsPerBlock);
-    for (let b = 0; b < p1ColsCount; b++) {
-      const bx0 = p1Box.x0 + b * (blockW + blockGap);
-      p1Blocks.push({ cols: linspace(bx0, bx0 + blockW, 4), rows: rowYs });
+    const p1Box = cfg.p1Box || { x0: 0.08, y0: 0.37, x1: 0.94, y1: 0.53 };
+    let p1Blocks = [];
+    if (Array.isArray(cfg.detectedP1Blocks) && cfg.detectedP1Blocks.length) {
+      p1Blocks = cfg.detectedP1Blocks.map((b) => ({ cols: [...b.cols], rows: [...b.rows] }));
+    } else {
+      const blockGap = p1ColsCount > 1 ? 0.075 : 0;
+      const blockW = (p1Box.x1 - p1Box.x0 - blockGap * (p1ColsCount - 1)) / p1ColsCount;
+      const rowYs = linspace(p1Box.y0, p1Box.y1, rowsPerBlock);
+      for (let b = 0; b < p1ColsCount; b++) {
+        const bx0 = p1Box.x0 + b * (blockW + blockGap);
+        p1Blocks.push({ cols: linspace(bx0, bx0 + blockW, 4), rows: rowYs });
+      }
     }
-    const sbdBox = cfg.sbdBox || { x0: 0.66, y0: 0.10, x1: 0.83, y1: 0.28 };
-    const codeBox = cfg.codeBox || { x0: 0.87, y0: 0.10, x1: 0.96, y1: 0.28 };
-    const sbdDigits = Math.max(4, Math.min(10, Number(cfg.sbdDigits) || 6));
+
+    const sbdBox = cfg.sbdBox || { x0: 0.70, y0: 0.08, x1: 0.85, y1: 0.27 };
+    const codeBox = cfg.codeBox || { x0: 0.90, y0: 0.08, x1: 0.97, y1: 0.27 };
+    const hasSbdGrid = cfg.hasSbdGrid !== false && Number(cfg.sbdDigits) > 0;
+    const sbdDigits = hasSbdGrid ? Math.max(4, Math.min(10, Number(cfg.sbdDigits) || 6)) : 0;
+
+    const sbdCols = Array.isArray(cfg.detectedSbdCols)
+      ? [...cfg.detectedSbdCols]
+      : (hasSbdGrid ? linspace(sbdBox.x0, sbdBox.x1, sbdDigits) : []);
+    const codeCols4 = (Array.isArray(cfg.detectedCodeCols) && cfg.detectedCodeCols.length >= 3)
+      ? [...cfg.detectedCodeCols]
+      : linspace(codeBox.x0, codeBox.x1, 4);
+    const headerRows = (Array.isArray(cfg.detectedHeaderRows) && cfg.detectedHeaderRows.length === 10)
+      ? [...cfg.detectedHeaderRows]
+      : linspace(sbdBox.y0, sbdBox.y1, 10);
+
+    const p2Questions = Array.isArray(cfg.detectedP2Questions) ? cfg.detectedP2Questions : [];
+    const p3Questions = Array.isArray(cfg.detectedP3Questions) ? cfg.detectedP3Questions : [];
 
     return {
       id: cfg.id || ('tpl_custom_' + Date.now()),
       name: cfg.name || 'Mẫu phiếu tự tải lên',
       pdfFile: '',
       previewImg: cfg.previewDataUrl || '',
-      description: `Mẫu phiếu tự tải (${p1Count} câu P.I · ${p1ColsCount} cột · SBD ${sbdDigits} số · Mã đề 3/4 số)`,
-      builtin: false, maxP1: p1Count, maxP2: 0, maxP3: 0,
+      description: `Mẫu AI tự căn (${p1Count} câu P.I${p2Questions.length ? ' · ' + p2Questions.length + ' câu P.II' : ''}${p3Questions.length ? ' · ' + p3Questions.length + ' câu P.III' : ''} · ${sbdCols.length ? 'SBD ' + sbdCols.length + ' số' : 'Phiếu đầy đủ · AI đọc Tên/SBD'} · MĐ ${codeCols4.length} số)`,
+      builtin: false,
+      hasSbdGrid: sbdCols.length > 0,
+      maxP1: p1Count,
+      maxP2: p2Questions.length,
+      maxP3: p3Questions.length,
       defaultRelCorners: cfg.defaultRelCorners || [{ x: 0.05, y: 0.05 }, { x: 0.95, y: 0.05 }, { x: 0.95, y: 0.95 }, { x: 0.05, y: 0.95 }],
-      bubbleR: Number(cfg.bubbleR) || 0.0082, sbdR: 0.0062,
-      sbdCols: linspace(sbdBox.x0, sbdBox.x1, sbdDigits),
-      codeCols4: linspace(codeBox.x0, codeBox.x1, 4),
-      headerRows: linspace(sbdBox.y0, sbdBox.y1, 10),
-      p1Blocks, p2Questions: [], p3Questions: [],
+      bubbleR: Number(cfg.bubbleR) || 0.0076,
+      sbdR: 0.0062,
+      sbdCols,
+      codeCols4,
+      headerRows,
+      p1Blocks,
+      p2Questions,
+      p3Questions,
+      aiAutoCalibrated: Boolean(cfg.aiAutoCalibrated),
       customMeta: { p1Box, sbdBox, codeBox, p1BlockCount: p1ColsCount, sbdDigits }
     };
   }
@@ -231,5 +296,17 @@
     return out;
   }
 
-  window.HKNTemplates = { BUILTIN_TEMPLATES, buildCustomTemplateDef, getAllTemplates, getTemplateById, getPart1QuestionCoords };
+
+  function resolveAssetUrl(pathStr) {
+    if (!pathStr) return '';
+    if (/^(data:|blob:|https?:\/\/)/i.test(pathStr)) return pathStr;
+    const clean = String(pathStr).replace(/^\.?\/+/, '');
+    try {
+      return new URL('./' + encodeURI(clean), window.location.href).href;
+    } catch (_) {
+      return './' + encodeURI(clean);
+    }
+  }
+
+  window.HKNTemplates = { BUILTIN_TEMPLATES, buildCustomTemplateDef, getAllTemplates, getTemplateById, getPart1QuestionCoords, resolveAssetUrl };
 })();

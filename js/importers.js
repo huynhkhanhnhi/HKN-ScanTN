@@ -531,12 +531,61 @@
     throw new Error('Vui lòng chọn tệp Word (.docx) hoặc Excel (.xlsx, .xls, .csv).');
   }
 
+  function parseStudentsText(rawText) {
+    const list = [];
+    const seen = new Set();
+    String(rawText || '').replace(/^\uFEFF/, '').split(/\r?\n/).forEach((rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      // Bỏ dòng tiêu đề nếu dán nhầm từ Excel
+      if (/^(stt|tt)[\s\t,;]+.*(sbd|mã|họ)/i.test(line)) return;
+      if (/^(sbd|mã\s*sv|mã\s*hv)[\s\t,;]+(họ|tên)/i.test(line)) return;
+
+      let id = '', name = '';
+      if (/[\t,;|]/.test(line)) {
+        const parts = line.split(/[\t,;|]+/).map((x) => x.trim()).filter(Boolean);
+        if (parts.length >= 3 && /^\d{1,3}\.?$/.test(parts[0])) {
+          id = parts[1];
+          name = parts.slice(2).join(' ');
+        } else if (parts.length >= 2) {
+          id = parts[0];
+          name = parts.slice(1).join(' ');
+        }
+      } else {
+        // Hỗ trợ gõ hoặc dán cách bằng khoảng trắng / dấu gạch: "1. 00025001 Nguyễn Văn An" hoặc "00025001 - Nguyễn Văn An"
+        const cleaned = line.replace(/^\d{1,3}[\.)]\s+/, '');
+        const mDash = cleaned.match(/^([A-Za-z0-9_\.\-]{2,20})\s*[-–—:]\s*(.+)$/);
+        if (mDash) {
+          id = mDash[1].trim();
+          name = mDash[2].trim();
+        } else {
+          const mSpace = cleaned.match(/^([A-Za-z0-9_\.]{2,20})\s+(.+)$/);
+          if (mSpace) {
+            id = mSpace[1].trim();
+            name = mSpace[2].trim();
+          }
+        }
+      }
+      id = String(id || '').trim();
+      name = String(name || '').replace(/\s+/g, ' ').trim();
+      if (!id && !name) return;
+      const key = id.toLowerCase();
+      if (key && seen.has(key)) return;
+      if (key) seen.add(key);
+      list.push({ id: id || String(list.length + 1), name: name || '(Chưa có tên)' });
+    });
+    return list;
+  }
+
   async function importStudentsFile(file) {
     const buf = await file.arrayBuffer();
-    const lower = file.name.toLowerCase();
+    const lower = String(file.name || '').toLowerCase();
     let rows = [];
     if (lower.endsWith('.csv') || lower.endsWith('.txt')) {
-      rows = parseCsvToRows(new TextDecoder('utf-8').decode(new Uint8Array(buf)));
+      const txt = new TextDecoder('utf-8').decode(new Uint8Array(buf));
+      const direct = parseStudentsText(txt);
+      if (direct.length) return direct;
+      rows = parseCsvToRows(txt);
     } else if (typeof window.XLSX !== 'undefined') {
       const wb = window.XLSX.read(buf, { type: 'array' });
       rows = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
@@ -544,18 +593,87 @@
       const shs = await readXlsxOfflineSheets(buf);
       rows = shs.length ? shs[0].rows : [];
     } else {
-      throw new Error('Vui lòng chọn tệp .xlsx hoặc .csv');
+      throw new Error('Vui lòng chọn tệp Excel (.xlsx, .xls), .csv hoặc .txt');
     }
+
+    // Tự động tìm dòng tiêu đề trong 15 dòng đầu (hỗ trợ cả danh sách trường học có tiêu ngữ phía trên & tách cột Họ đệm + Tên)
+    let hdrRow = -1, idCol = -1, fullNameCol = -1, lastNameCol = -1, firstNameCol = -1;
+    for (let r = 0; r < Math.min(15, rows.length); r++) {
+      const row = rows[r] || [];
+      let tmpId = -1, tmpFull = -1, tmpLast = -1, tmpFirst = -1;
+      row.forEach((cell, cIdx) => {
+        const s = String(cell ?? '').trim().toLowerCase();
+        if (!s) return;
+        if (/^(sbd|số\s*báo\s*danh|mã\s*sv|mã\s*hv|mã\s*hs|mã\s*sinh\s*viên|mã\s*học\s*viên|mã\s*học\s*sinh|msv|id)/i.test(s) || /sbd|mã\s*(sv|hv|hs)/i.test(s)) {
+          if (tmpId === -1) tmpId = cIdx;
+        } else if (/họ\s*(và|&)\s*tên|họ\s*tên|fullname/i.test(s)) {
+          if (tmpFull === -1) tmpFull = cIdx;
+        } else if (/^(họ\s*đệm|họ\s*lót|họ\s*và\s*tên\s*đệm|họ)$/i.test(s)) {
+          if (tmpLast === -1) tmpLast = cIdx;
+        } else if (/^(tên|tên\s*hs|tên\s*sv|tên\s*hv)$/i.test(s)) {
+          if (tmpFirst === -1) tmpFirst = cIdx;
+        }
+      });
+      if (tmpId !== -1 && (tmpFull !== -1 || tmpLast !== -1 || tmpFirst !== -1)) {
+        hdrRow = r; idCol = tmpId; fullNameCol = tmpFull; lastNameCol = tmpLast; firstNameCol = tmpFirst;
+        break;
+      }
+      if (tmpFull !== -1 || (tmpLast !== -1 && tmpFirst !== -1)) {
+        hdrRow = r; fullNameCol = tmpFull; lastNameCol = tmpLast; firstNameCol = tmpFirst;
+        break;
+      }
+    }
+
     const list = [];
-    rows.forEach((row, idx) => {
-      if (!row || row.length < 2) return;
-      const c0 = String(row[0] ?? '').trim(), c1 = String(row[1] ?? '').trim(), c2 = String(row[2] ?? '').trim();
-      if (idx === 0 && /stt|mã|sbd|họ/i.test(c0 + c1)) return;
-      if (/^\d{1,3}$/.test(c0) && c1 && c2) list.push({ id: c1, name: c2 });
-      else if (c0 && c1) list.push({ id: c0, name: c1 });
-    });
+    const seen = new Set();
+    const startRow = hdrRow >= 0 ? hdrRow + 1 : 0;
+
+    for (let r = startRow; r < rows.length; r++) {
+      const row = rows[r];
+      if (!row || !row.length) continue;
+      let id = '', name = '';
+
+      if (hdrRow >= 0) {
+        if (idCol >= 0) id = String(row[idCol] ?? '').trim();
+        if (fullNameCol >= 0) {
+          name = String(row[fullNameCol] ?? '').trim();
+          // Nếu có thêm cột Tên kế bên cột Họ đệm
+          if (firstNameCol >= 0 && firstNameCol !== fullNameCol) {
+            const fn = String(row[firstNameCol] ?? '').trim();
+            if (fn && !name.endsWith(fn)) name = (name + ' ' + fn).trim();
+          }
+        } else {
+          const ln = lastNameCol >= 0 ? String(row[lastNameCol] ?? '').trim() : '';
+          const fn = firstNameCol >= 0 ? String(row[firstNameCol] ?? '').trim() : '';
+          name = (ln + ' ' + fn).trim();
+        }
+        // Bỏ dòng tổng kết / chữ ký cuối bảng
+        if (!name || /^(tổng|cộng|người\s*lập|giáo\s*viên|hiệu\s*trưởng|ngày\s*\d)/i.test(name)) continue;
+        if (!id) id = String(list.length + 1).padStart(4, '0');
+      } else {
+        const vals = row.map((c) => String(c ?? '').trim());
+        const c0 = vals[0] || '', c1 = vals[1] || '', c2 = vals[2] || '', c3 = vals[3] || '';
+        if (r === 0 && /stt|mã|sbd|họ/i.test(c0 + c1)) continue;
+        if (/^\d{1,3}$/.test(c0) && c1 && c2) {
+          id = c1;
+          name = (c3 && !/^\d/.test(c3) && c3.length <= 18 && c2.split(/\s+/).length <= 3) ? `${c2} ${c3}` : c2;
+        } else if (c0 && c1) {
+          id = c0;
+          name = c1;
+        }
+      }
+
+      id = id.replace(/\.0$/, '').trim();
+      name = name.replace(/\s+/g, ' ').trim();
+      if (!id || !name) continue;
+      if (/^(tổng|cộng|ghi\s*chú)/i.test(id + ' ' + name)) continue;
+      const key = id.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({ id, name });
+    }
     return list;
   }
 
-  window.HKNImporters = { parseQrAnswerPayload, importAnswerFile, importStudentsFile, extractCodeFromFilename };
+  window.HKNImporters = { parseQrAnswerPayload, importAnswerFile, importStudentsFile, parseStudentsText, extractCodeFromFilename };
 })();

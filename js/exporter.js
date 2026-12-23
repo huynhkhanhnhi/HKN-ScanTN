@@ -12,7 +12,7 @@
     if (typeof window.XLSX === 'undefined') { exportCsv(sorted, safeName); return; }
 
     const summaryRows = sorted.map((r, i) => ({
-      'STT': i + 1, 'Số báo danh / Mã SV': r.studentId, 'Họ và tên': r.studentName,
+      'STT': i + 1, 'Số báo danh / Mã SV': r.studentId, 'Họ và tên': r.studentName, 'Lớp': r.className || '',
       'Mã đề': r.examCode, 'Đúng P.I': `${r.p1Correct ?? 0}/${r.p1Total ?? 0}`,
       'Điểm P.I': Number((r.p1Score ?? 0).toFixed(2)),
       'Điểm P.II': Number((r.p2Score ?? 0).toFixed(2)),
@@ -21,7 +21,7 @@
     }));
 
     const detailRows = sorted.map((r, i) => {
-      const row = { 'STT': i + 1, 'SBD': r.studentId, 'Họ và tên': r.studentName, 'Mã đề': r.examCode, 'Tổng điểm': Number((r.score ?? 0).toFixed(2)) };
+      const row = { 'STT': i + 1, 'SBD': r.studentId, 'Họ và tên': r.studentName, 'Lớp': r.className || '', 'Mã đề': r.examCode, 'Tổng điểm': Number((r.score ?? 0).toFixed(2)) };
       ((r.answers && r.answers.p1) || []).forEach((a, qi) => { row[`I.${qi + 1}`] = a || '-'; });
       ((r.answers && r.answers.p2) || []).forEach((q, qi) => { row[`II.${qi + 1}`] = (q || []).map((x) => x || '-').join(''); });
       ((r.answers && r.answers.p3) || []).forEach((v, qi) => { row[`III.${qi + 1}`] = v || '-'; });
@@ -30,7 +30,7 @@
 
     const wb = window.XLSX.utils.book_new();
     const ws1 = window.XLSX.utils.json_to_sheet(summaryRows);
-    ws1['!cols'] = [{ wch: 6 }, { wch: 18 }, { wch: 26 }, { wch: 10 }, { wch: 11 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 20 }];
+    ws1['!cols'] = [{ wch: 6 }, { wch: 18 }, { wch: 26 }, { wch: 16 }, { wch: 10 }, { wch: 11 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 20 }];
     window.XLSX.utils.book_append_sheet(wb, ws1, 'Bang_Diem');
     window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(detailRows), 'Chi_Tiet_Bai_Lam');
     window.XLSX.writeFile(wb, `HKN-ScanTN_${safeName}_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -39,11 +39,11 @@
   function exportCsv(results, examName = 'BangDiem') {
     if (!results.length) { alert('Chưa có bài chấm nào!'); return; }
     const sorted = sortResultsAscending(results);
-    const headers = ['STT', 'SBD / Mã SV', 'Họ và tên', 'Mã đề', 'Điểm P.I', 'Điểm P.II', 'Điểm P.III', 'Tổng điểm', 'Thời gian chấm'];
+    const headers = ['STT', 'SBD / Mã SV', 'Họ và tên', 'Lớp', 'Mã đề', 'Điểm P.I', 'Điểm P.II', 'Điểm P.III', 'Tổng điểm', 'Thời gian chấm'];
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const lines = [headers.map(esc).join(',')];
     sorted.forEach((r, i) => {
-      lines.push([i + 1, r.studentId, r.studentName, r.examCode, (r.p1Score ?? 0).toFixed(2), (r.p2Score ?? 0).toFixed(2), (r.p3Score ?? 0).toFixed(2), (r.score ?? 0).toFixed(2), r.gradedAt].map(esc).join(','));
+      lines.push([i + 1, r.studentId, r.studentName, r.className || '', r.examCode, (r.p1Score ?? 0).toFixed(2), (r.p2Score ?? 0).toFixed(2), (r.p3Score ?? 0).toFixed(2), (r.score ?? 0).toFixed(2), r.gradedAt].map(esc).join(','));
     });
     const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);

@@ -18,13 +18,28 @@
   let draggingCorner = -1;
   let lastAnalysis = null;
   let currentStudentAns = { p1: [], p2: [], p3: [] };
+  let scanViewMode = 'flat'; // 'flat' (ảnh đã nắn phẳng 4 góc) hoặc 'orig' (ảnh gốc để kéo tay 4 chấm)
 
-  // Hàng đợi nhiều ảnh phiếu
+  // Hàng đợi nhiều ảnh / trang PDF phiếu (bảo lưu toàn bộ chỉnh sửa khi Bỏ qua & quay lại!)
   let batchFiles = [];
+  let batchCache = [];
   let batchIndex = 0;
+  let currentScanToken = 0;
+  let activeAiOcrPromise = null;
+  let activeAiOcrToken = 0;
+  let prefetchGeneration = 0;
+  const prefetchInProgress = new Set();
 
-  // Camera OMR & QR
+  // Camera OMR 4 góc toàn màn hình (HKN-ScanTN) & QR
   let camStream = null;
+  let camLiveTimer = 0;
+  let camLiveLockCount = 0;
+  let camTorchOn = false;
+  let camDeviceIds = [];
+  let camDeviceIdx = 0;
+  let camScratchCanvas = document.createElement('canvas');
+  let currentLoadedFilename = '';
+  let calibAiAutoResult = null;
   let qrCamStream = null;
   let qrScanRaf = 0;
   let deferredInstallPrompt = null;
@@ -62,14 +77,35 @@
 
   function getClassById(id) { return state.classes.find((c) => c.id === id) || null; }
 
+  function resolveImgSrc(src) {
+    if (!src) return '';
+    return window.HKNTemplates && window.HKNTemplates.resolveAssetUrl
+      ? window.HKNTemplates.resolveAssetUrl(src)
+      : src;
+  }
+
+  function attachImgFallback(imgEl, rawSrc) {
+    if (!imgEl || !rawSrc || String(rawSrc).startsWith('data:')) return;
+    let tried = 0;
+    imgEl.addEventListener('error', () => {
+      if (tried >= 2) return;
+      tried++;
+      const clean = String(rawSrc).replace(/^\.?\/+/, '');
+      const sep = clean.includes('?') ? '&' : '?';
+      if (tried === 1) imgEl.src = './' + encodeURI(clean) + sep + 'v=' + window.HKN_CONFIG.version;
+      else imgEl.src = `https://raw.githubusercontent.com/${window.HKN_CONFIG.githubUser}/${window.HKN_CONFIG.githubRepo}/main/${encodeURI(clean)}`;
+    });
+  }
+
   function persist() {
-    window.HKNStorage.saveState(state);
+    const p = window.HKNStorage.saveState(state);
     updateHomeSummary();
     const ex = getActiveExam();
     if (ex) {
       $('cntKeys').textContent = ex.keys.length;
       $('cntResults').textContent = ex.results.length;
     }
+    return p;
   }
 
   function findKeyByCode(exam, code) {
@@ -347,6 +383,7 @@
       `Cấu trúc: P.I(${st.p1Count}c/${st.p1Points}đ) · P.II(${st.p2Count}c) · P.III(${st.p3Count}c/${st.p3Points}đ) = ${tot}đ`;
 
     populateTemplateSelect($('detailExamTemplateSelect'), ex.templateId);
+    if ($('detailExamSheetModeSelect')) $('detailExamSheetModeSelect').value = ex.sheetMode === 'cut' ? 'cut' : 'full';
     populateClassSelect($('detailExamClassSelect'), ex.classId);
     $('cntKeys').textContent = ex.keys.length;
     $('cntResults').textContent = ex.results.length;
@@ -781,54 +818,469 @@
   // ==========================================
   // 2B. QUÉT & CHẤM PHIẾU (LINH HOẠT + ƯU TIÊN Ô ĐẬM NHẤT + LỊCH SỬ)
   // ==========================================
+  function updateFlatViewButton() {
+    const btn = $('btnToggleFlatView');
+    if (!btn) return;
+    btn.disabled = !hasLoadedImage;
+    if (scanViewMode === 'flat') {
+      btn.textContent = '📐 Đang xem ảnh đã nắn phẳng (Bấm kéo 4 góc)';
+      btn.classList.add('btn-toggle-active');
+    } else {
+      btn.textContent = '📐 Xem ảnh đã nắn phẳng 4 góc';
+      btn.classList.remove('btn-toggle-active');
+    }
+  }
+
   function resetScannerState() {
+    currentScanToken++;
     hasLoadedImage = false; corners = null; lastAnalysis = null;
+    scanViewMode = 'flat';
+    currentLoadedFilename = '';
     currentStudentAns = { p1: [], p2: [], p3: [] };
-    batchFiles = []; batchIndex = 0;
+    batchFiles = []; batchCache = []; batchIndex = 0;
+    prefetchGeneration++; prefetchInProgress.clear();
     $('batchBar').classList.remove('show');
     $('scanCanvas').style.display = 'none';
     $('stagePlaceholder').style.display = 'block';
     $('btnRegrade').disabled = true; $('btnResetCorners').disabled = true;
     $('btnRotateImg').disabled = true; $('btnSaveResult').disabled = true;
+    if ($('btnOpenAdvResult')) $('btnOpenAdvResult').disabled = true;
+    if ($('btnAiReadHeader')) $('btnAiReadHeader').disabled = true;
+    updateFlatViewButton();
     $('omrDetectStrip').innerHTML = '';
     $('scanCodeWarning').style.display = 'none'; $('scanReviewWarning').style.display = 'none';
     $('resScore').textContent = '--';
     $('resP1Info').textContent = '0/0 (0đ)'; $('resP2Info').textContent = '0đ'; $('resP3Info').textContent = '0đ';
     $('scanReviewWrap').innerHTML = '';
     $('scanManualCode').value = '';
+    $('scanStudentId').value = '';
+    $('scanStudentName').value = '';
+    if ($('scanStudentClass')) $('scanStudentClass').value = '';
+    if ($('scanHeaderStripBox')) $('scanHeaderStripBox').classList.remove('show');
+    if ($('scanHeaderStripImg')) $('scanHeaderStripImg').removeAttribute('src');
+    if ($('headerOcrBadge')) { $('headerOcrBadge').textContent = 'Đang chờ quét...'; $('headerOcrBadge').className = 'header-ocr-badge'; }
   }
 
-  function loadImageIntoScanner(imgSource) {
-    const ex = getActiveExam();
-    const tpl = window.HKNTemplates.getTemplateById(state, ex ? ex.templateId : 'tpl_bgd4');
-    const maxDim = 1500;
-    const rawW = imgSource.naturalWidth || imgSource.videoWidth || imgSource.width;
-    const rawH = imgSource.naturalHeight || imgSource.videoHeight || imgSource.height;
-    const sc = Math.min(1, maxDim / Math.max(rawW, rawH));
+  function setHeaderStripPreview(dataUrl, badgeText = '', badgeState = '') {
+    const box = $('scanHeaderStripBox');
+    const img = $('scanHeaderStripImg');
+    const badge = $('headerOcrBadge');
+    if (!box || !img) return;
+    if (dataUrl) {
+      img.src = dataUrl;
+      box.classList.add('show');
+    } else {
+      box.classList.remove('show');
+    }
+    if (badge && badgeText) {
+      badge.textContent = badgeText;
+      badge.className = 'header-ocr-badge' + (badgeState ? ' ' + badgeState : '');
+    }
+  }
 
-    sourceCanvas.width = Math.round(rawW * sc);
-    sourceCanvas.height = Math.round(rawH * sc);
-    const sctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
-    sctx.drawImage(imgSource, 0, 0, sourceCanvas.width, sourceCanvas.height);
+  function setAiCopyInputsState(mode) {
+    const idEl = $('scanStudentId'), nameEl = $('scanStudentName');
+    if (!idEl || !nameEl) return;
+    idEl.classList.remove('ai-copying', 'ai-copied-ok');
+    nameEl.classList.remove('ai-copying', 'ai-copied-ok');
+    if (mode === 'copying') {
+      idEl.classList.add('ai-copying');
+      nameEl.classList.add('ai-copying');
+      idEl.placeholder = '⏳ AI đang tự sao chép Mã SV...';
+      nameEl.placeholder = '⏳ AI đang tự sao chép Họ và tên...';
+    } else {
+      idEl.placeholder = 'Tự đọc từ phiếu gốc';
+      nameEl.placeholder = 'Tự đọc từ phiếu gốc';
+      if (mode === 'copied') {
+        void idEl.offsetWidth;
+        if (idEl.value.trim()) idEl.classList.add('ai-copied-ok');
+        if (nameEl.value.trim()) nameEl.classList.add('ai-copied-ok');
+      }
+    }
+  }
+
+  // ĐỌC TRƯỚC SONG SONG TRONG NỀN (BACKGROUND PREFETCH N+1, N+2) — KHÔNG LAG KHI BẤM TỜ TIẾP!
+  async function decodeItemToOffscreenCanvas(item) {
+    if (!item) return null;
+    if (item.isCanvasItem && item.canvas) {
+      return cloneCanvasSnapshot(item.canvas);
+    }
+    if (window.HKNPdf && window.HKNPdf.isPdfFile(item)) {
+      const { canvas } = await window.HKNPdf.renderPdfFirstPage(item, 1800);
+      return canvas;
+    }
+    const maxDim = 1800;
+    try {
+      if (typeof createImageBitmap === 'function') {
+        const bmp = await createImageBitmap(item, { imageOrientation: 'from-image' });
+        if (bmp && bmp.width > 0 && bmp.height > 0) {
+          const sc = Math.min(1, maxDim / Math.max(bmp.width, bmp.height));
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(bmp.width * sc));
+          c.height = Math.max(1, Math.round(bmp.height * sc));
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, c.width, c.height);
+          ctx.drawImage(bmp, 0, 0, c.width, c.height);
+          if (bmp.close) bmp.close();
+          return c;
+        }
+        if (bmp && bmp.close) bmp.close();
+      }
+    } catch (_) {}
+    return await new Promise((resolve) => {
+      const img = new Image(), url = URL.createObjectURL(item);
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const sc = Math.min(1, maxDim / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round((img.naturalWidth || img.width) * sc));
+        c.height = Math.max(1, Math.round((img.naturalHeight || img.height) * sc));
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        resolve(c);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+      img.src = url;
+    });
+  }
+
+  async function prefetchBatchItemInBackground(targetIdx, gen) {
+    if (gen !== prefetchGeneration) return;
+    if (targetIdx < 0 || targetIdx >= batchFiles.length) return;
+    if (batchCache[targetIdx] || prefetchInProgress.has(targetIdx)) return;
+    const ex = getActiveExam();
+    if (!ex) return;
+
+    prefetchInProgress.add(targetIdx);
+    try {
+      const item = batchFiles[targetIdx];
+      const offCanvas = await decodeItemToOffscreenCanvas(item);
+      if (!offCanvas || gen !== prefetchGeneration || batchCache[targetIdx]) return;
+
+      const tpl = window.HKNTemplates.getTemplateById(state, ex.templateId);
+      const det = window.HKNOMR.autoOrientAndDetectCorners(offCanvas, tpl, ex.structure);
+      const cMethod = det.method;
+      const cPts = det.corners;
+      const viewMode = (cMethod === '4-corners' || cMethod === '3-corners-flex' || cMethod === 'paper-flex') ? 'flat' : 'orig';
+
+      const analysis = window.HKNOMR.analyzeSheet(
+        offCanvas, offCanvas.width, offCanvas.height, cPts, tpl,
+        ex.structure, ex.codeDigits, state.threshold, state.aiTeacherMode !== false
+      );
+      if (gen !== prefetchGeneration || batchCache[targetIdx]) return;
+
+      const activeCl = getClassById(ex.classId);
+      let stuId = '', stuName = '', stuClass = activeCl ? activeCl.name : '';
+      let examCode = $('scanExamCode').value || (ex.keys[0] ? ex.keys[0].code : '');
+      let manualCode = '', codeWarnText = '', lockSave = !ex.keys.length;
+
+      if (analysis.detectedExamCode) {
+        const matchedKey = findKeyByCode(ex, analysis.detectedExamCode);
+        if (matchedKey) { examCode = matchedKey.code; manualCode = matchedKey.code; }
+        else if (analysis.codeComplete) {
+          manualCode = analysis.detectedExamCode;
+          if (ex.keys.length) {
+            codeWarnText = `⚠️ Phiếu tô Mã đề "${analysis.detectedExamCode}" chưa có trong danh sách đáp án! Hãy nạp đáp án Mã đề ${analysis.detectedExamCode} hoặc chọn/gõ lại mã đề đúng.`;
+            lockSave = true;
+          }
+        }
+      }
+
+      if (analysis.sbdGridVerified && analysis.detectedSbd) {
+        stuId = analysis.detectedSbd;
+        const st = lookupStudentInExam(ex, stuId);
+        if (st) stuName = st.name;
+      }
+
+      let headerPreviewUrl = '', headerBadgeText = '⚡ Đã nạp sẵn trong nền', headerBadgeClass = 'header-ocr-badge';
+      if (window.HKNAiOcr && state.autoAiOcr !== false && (!stuName || !stuId)) {
+        const aiRes = await window.HKNAiOcr.scanHeaderInfoWithAI({
+          sourceCanvas: offCanvas,
+          corners: cPts,
+          state,
+          activeClassId: ex.classId,
+          filename: item.name || '',
+          omrSbd: stuId,
+          omrCode: analysis.detectedExamCode || '',
+          sheetMode: ex.sheetMode === 'cut' ? 'cut' : 'full',
+          priority: false
+        });
+        if (gen !== prefetchGeneration || batchCache[targetIdx]) return;
+        if (aiRes) {
+          headerPreviewUrl = aiRes.headerPreviewDataUrl || '';
+          if (aiRes.studentId) stuId = aiRes.studentId;
+          if (aiRes.studentName) stuName = aiRes.studentName;
+          if (aiRes.className) stuClass = aiRes.className;
+
+          const handCode = aiRes.handwrittenCode || aiRes.examCode || '';
+          if (handCode && (!analysis.detectedExamCode || !findKeyByCode(ex, analysis.detectedExamCode))) {
+            const hm = findKeyByCode(ex, handCode);
+            if (hm) { examCode = hm.code; manualCode = hm.code; codeWarnText = ''; lockSave = false; }
+          }
+
+          if (stuName && stuId) {
+            const basis = aiRes.matchedBy === 'SBD-Suffix' || aiRes.matchedBy === 'SBD-Exact'
+              ? `Khớp SBD ${aiRes.rawReadId || stuId}`
+              : (aiRes.idAutoFilledFromRoster ? 'Khớp Họ tên -> Tự lấy Mã SV' : 'Khớp đầu phiếu');
+            headerBadgeText = `✓ ${basis}: ${stuName} (${stuId})`;
+            headerBadgeClass = 'header-ocr-badge ok';
+          } else if (aiRes.rejectedGibberish) {
+            headerBadgeText = '⚠ Nét viết tay khó đọc — Gắn Gemini Key trong Cài đặt để đọc chính xác 99%';
+            headerBadgeClass = 'header-ocr-badge warn';
+          } else {
+            headerBadgeText = '⚠ Chưa đọc được chữ viết tay — Kiểm tra Gemini Key trong Cài đặt';
+            headerBadgeClass = 'header-ocr-badge warn';
+          }
+        }
+      } else if (window.HKNAiOcr && window.HKNAiOcr.prepareTopHeaderCanvases) {
+        const pv = window.HKNAiOcr.prepareTopHeaderCanvases(offCanvas, cPts);
+        if (pv) headerPreviewUrl = pv.headerPreviewDataUrl || '';
+      }
+
+      const tiltTxt = Math.abs(analysis.tiltDeg || 0) >= 0.6 ? ` (tự nắn ${analysis.tiltDeg}°)` : '';
+      const methodPill = cMethod === '4-corners'
+        ? `<span class="detect-pill ok">✓ Đúng 4 góc đen${tiltTxt}</span>`
+        : `<span class="detect-pill ok">✓ Linh hoạt góc${tiltTxt}</span>`;
+      const modePill = ex.sheetMode === 'cut' ? '<span class="detect-pill warn">✂ Chế độ Cắt phách</span>' : '<span class="detect-pill ok">📄 Phiếu đầy đủ</span>';
+      const aiPill = analysis.aiAutoAdapted
+        ? `<span class="detect-pill ok">🧠 AI tự chỉnh X/Y (${escHtml(analysis.aiMatchedName)})</span>`
+        : `<span class="detect-pill ok">🎯 Khớp tâm (${analysis.fitScore}%)</span>`;
+      const codePill = examCode ? `<span class="detect-pill ok">Mã đề: ${escHtml(examCode)}</span>` : '<span class="detect-pill warn">Mã đề: Chọn tay</span>';
+
+      if (gen === prefetchGeneration && !batchCache[targetIdx]) {
+        batchCache[targetIdx] = {
+          sourceClone: offCanvas,
+          corners: cPts ? cPts.map((p) => ({ x: p.x, y: p.y })) : null,
+          cornerMethod: cMethod,
+          scanViewMode: viewMode,
+          lastAnalysis: analysis,
+          currentStudentAns: {
+            p1: [...analysis.p1],
+            p2: analysis.p2.map((q) => [...q]),
+            p3: [...analysis.p3]
+          },
+          studentId: stuId,
+          studentName: stuName,
+          studentClass: stuClass,
+          examCode,
+          manualCode,
+          filename: item.name || '',
+          omrStripHtml: methodPill + modePill + aiPill + codePill,
+          codeWarnText,
+          lockSave,
+          headerPreviewUrl,
+          headerBadgeText,
+          headerBadgeClass,
+          ocrDone: true,
+          prefetched: true,
+          savedToHistory: false
+        };
+      }
+    } catch (_) {
+      // Bỏ qua lỗi đọc trước ngầm; khi người dùng mở tờ đó sẽ nạp bình thường
+    } finally {
+      prefetchInProgress.delete(targetIdx);
+    }
+  }
+
+  function scheduleBackgroundPrefetch(curIdx) {
+    if (batchFiles.length <= 1) return;
+    const gen = prefetchGeneration;
+    // Trì hoãn nhẹ 250ms để ưu tiên tuyệt đối luồng hiện tờ hiện tại mượt 60fps
+    setTimeout(() => {
+      if (gen !== prefetchGeneration) return;
+      [curIdx + 1, curIdx + 2].forEach((idx) => {
+        if (idx < batchFiles.length && !batchCache[idx] && !prefetchInProgress.has(idx)) {
+          prefetchBatchItemInBackground(idx, gen);
+        }
+      });
+    }, 250);
+  }
+
+  function safeDrawSourceFallback(canvasEl) {
+    if (!canvasEl || !sourceCanvas || !sourceCanvas.width || !sourceCanvas.height) return;
+    if (canvasEl.width !== sourceCanvas.width || canvasEl.height !== sourceCanvas.height) {
+      canvasEl.width = sourceCanvas.width;
+      canvasEl.height = sourceCanvas.height;
+    }
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvasEl.width, canvasEl.height);
+    ctx.drawImage(sourceCanvas, 0, 0);
+  }
+
+  function cloneCanvasSnapshot(src) {
+    const c = document.createElement('canvas');
+    c.width = src.width; c.height = src.height;
+    if (c.width > 0 && c.height > 0) c.getContext('2d').drawImage(src, 0, 0);
+    return c;
+  }
+
+  // BẢO LƯU TRẠNG THÁI CHẤM & NẮN THẲNG CHO TỪNG TỜ TRONG HÀNG ĐỢI (Nội dung 3)
+  function saveBatchSnapshot(idx = batchIndex, markSaved = false, ocrFinished = null) {
+    if (!batchFiles.length || idx < 0 || idx >= batchFiles.length || !hasLoadedImage || !sourceCanvas.width) return;
+    const prev = batchCache[idx];
+    batchCache[idx] = {
+      sourceClone: cloneCanvasSnapshot(sourceCanvas),
+      corners: corners ? corners.map((p) => ({ x: p.x, y: p.y })) : null,
+      cornerMethod,
+      scanViewMode,
+      lastAnalysis,
+      currentStudentAns: JSON.parse(JSON.stringify(currentStudentAns)),
+      studentId: $('scanStudentId').value.trim(),
+      studentName: $('scanStudentName').value.trim(),
+      studentClass: $('scanStudentClass') ? $('scanStudentClass').value.trim() : '',
+      examCode: $('scanExamCode').value,
+      manualCode: $('scanManualCode').value.trim(),
+      filename: currentLoadedFilename,
+      omrStripHtml: $('omrDetectStrip').innerHTML,
+      codeWarnText: $('scanCodeWarning').style.display !== 'none' ? $('scanCodeWarning').textContent : '',
+      lockSave: $('btnSaveResult').disabled,
+      headerPreviewUrl: ($('scanHeaderStripImg') && $('scanHeaderStripBox') && $('scanHeaderStripBox').classList.contains('show')) ? $('scanHeaderStripImg').src : '',
+      headerBadgeText: $('headerOcrBadge') ? $('headerOcrBadge').textContent : '',
+      headerBadgeClass: $('headerOcrBadge') ? $('headerOcrBadge').className : 'header-ocr-badge',
+      ocrDone: ocrFinished !== null ? Boolean(ocrFinished) : Boolean(prev && prev.ocrDone),
+      savedToHistory: markSaved || Boolean(prev && prev.savedToHistory)
+    };
+  }
+
+  function restoreBatchSnapshot(idx) {
+    const snap = batchCache[idx];
+    if (!snap || !snap.sourceClone || !snap.sourceClone.width) return false;
+    stopCamera();
+    currentScanToken++;
+
+    sourceCanvas.width = snap.sourceClone.width;
+    sourceCanvas.height = snap.sourceClone.height;
+    sourceCanvas.getContext('2d').drawImage(snap.sourceClone, 0, 0);
 
     const scanCanvas = $('scanCanvas');
-    scanCanvas.width = sourceCanvas.width; scanCanvas.height = sourceCanvas.height;
     scanCanvas.style.display = 'block';
+    safeDrawSourceFallback(scanCanvas);
     $('cameraVideo').style.display = 'none';
+    $('camOverlayCanvas').style.display = 'none';
+    $('camLiveBadge').style.display = 'none';
     $('camGuideOverlay').classList.remove('show');
     $('stagePlaceholder').style.display = 'none';
 
     hasLoadedImage = true;
-    $('btnRegrade').disabled = false; $('btnResetCorners').disabled = false; $('btnRotateImg').disabled = false;
+    corners = snap.corners ? snap.corners.map((p) => ({ x: p.x, y: p.y })) : null;
+    cornerMethod = snap.cornerMethod || '4-corners';
+    scanViewMode = snap.scanViewMode || 'flat';
+    lastAnalysis = snap.lastAnalysis || null;
+    currentStudentAns = JSON.parse(JSON.stringify(snap.currentStudentAns || { p1: [], p2: [], p3: [] }));
+    currentLoadedFilename = snap.filename || (batchFiles[idx] ? batchFiles[idx].name : '');
 
-    const id = sctx.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
-    const det = window.HKNOMR.detectCornerMarkers(id, sourceCanvas.width, sourceCanvas.height, tpl);
-    corners = det.corners; cornerMethod = det.method;
-    runOMRGrading(true);
+    $('btnRegrade').disabled = false; $('btnResetCorners').disabled = false; $('btnRotateImg').disabled = false;
+    if ($('btnOpenAdvResult')) $('btnOpenAdvResult').disabled = false;
+    if ($('btnAiReadHeader')) $('btnAiReadHeader').disabled = false;
+
+    if (snap.examCode && Array.from($('scanExamCode').options).some((o) => o.value === snap.examCode)) {
+      $('scanExamCode').value = snap.examCode;
+    }
+    $('scanManualCode').value = snap.manualCode || '';
+    $('scanStudentId').value = snap.studentId || '';
+    $('scanStudentName').value = snap.studentName || '';
+    if ($('scanStudentClass')) $('scanStudentClass').value = snap.studentClass || '';
+    if (snap.headerPreviewUrl) {
+      setHeaderStripPreview(snap.headerPreviewUrl, snap.headerBadgeText || '✓ Đã khôi phục', '');
+      if ($('headerOcrBadge') && snap.headerBadgeClass) $('headerOcrBadge').className = snap.headerBadgeClass;
+    } else if ($('scanHeaderStripBox')) {
+      $('scanHeaderStripBox').classList.remove('show');
+    }
+    $('omrDetectStrip').innerHTML = snap.omrStripHtml || '';
+
+    const warnEl = $('scanCodeWarning');
+    if (snap.codeWarnText) { warnEl.style.display = 'flex'; warnEl.textContent = snap.codeWarnText; }
+    else warnEl.style.display = 'none';
+
+    setAiCopyInputsState('idle');
+    updateFlatViewButton();
+    recomputeAndRenderGrade(Boolean(snap.lockSave));
+    updateBatchBar();
+    if (!snap.ocrDone && state.autoAiOcr !== false && (!$('scanStudentName').value.trim() || !$('scanStudentId').value.trim())) {
+      triggerAutoAiHeaderOcr(currentScanToken);
+    }
+    return true;
+  }
+
+  function loadImageIntoScanner(imgSource, opts = {}) {
+    const rawW = imgSource.naturalWidth || imgSource.videoWidth || imgSource.width;
+    const rawH = imgSource.naturalHeight || imgSource.videoHeight || imgSource.height;
+    if (!rawW || !rawH) {
+      toast('Không đọc được kích thước ảnh phiếu — vui lòng chọn lại tệp PNG/JPG/PDF hợp lệ.');
+      return;
+    }
+
+    // Tăng token phiên quét để hủy mọi luồng AI OCR cũ của phiếu trước (tránh ghi đè tên học viên cũ!)
+    const scanToken = ++currentScanToken;
+    const ex = getActiveExam();
+    const tpl = window.HKNTemplates.getTemplateById(state, ex ? ex.templateId : 'tpl_bgd4');
+    const maxDim = 1800;
+    const sc = Math.min(1, maxDim / Math.max(rawW, rawH));
+
+    sourceCanvas.width = Math.max(1, Math.round(rawW * sc));
+    sourceCanvas.height = Math.max(1, Math.round(rawH * sc));
+    const sctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
+    sctx.fillStyle = '#ffffff';
+    sctx.fillRect(0, 0, sourceCanvas.width, sourceCanvas.height);
+    sctx.drawImage(imgSource, 0, 0, sourceCanvas.width, sourceCanvas.height);
+
+    // Xóa sạch thông tin học viên phiếu trước ngay lập tức để không bao giờ dính tên người cũ!
+    $('scanStudentId').value = '';
+    $('scanStudentName').value = '';
+    const activeCl = ex ? getClassById(ex.classId) : null;
+    if ($('scanStudentClass')) $('scanStudentClass').value = activeCl ? activeCl.name : '';
+
+    const scanCanvas = $('scanCanvas');
+    scanCanvas.style.display = 'block';
+    safeDrawSourceFallback(scanCanvas);
+
+    $('cameraVideo').style.display = 'none';
+    $('camOverlayCanvas').style.display = 'none';
+    $('camLiveBadge').style.display = 'none';
+    $('camGuideOverlay').classList.remove('show');
+    $('stagePlaceholder').style.display = 'none';
+
+    hasLoadedImage = true;
+    if (opts.filename !== undefined) currentLoadedFilename = opts.filename;
+    $('btnRegrade').disabled = false; $('btnResetCorners').disabled = false; $('btnRotateImg').disabled = false;
+    if ($('btnOpenAdvResult')) $('btnOpenAdvResult').disabled = false;
+    if ($('btnAiReadHeader')) $('btnAiReadHeader').disabled = false;
+
+    try {
+      // NỘI DUNG 1: Tự động xoay thẳng đứng (nghiêng phải/trái/ngược 180°), khóa đúng 4 góc đen lớn & kiểm chứng đa giả thuyết!
+      const det = window.HKNOMR.autoOrientAndDetectCorners(sourceCanvas, tpl, ex ? ex.structure : null);
+      corners = det.corners; cornerMethod = det.method;
+      // Luôn tự động nắn phẳng phối cảnh 4 góc ngay lập tức — giáo viên không phải nhấn nút hay kéo tay!
+      scanViewMode = (det.method === '4-corners' || det.method === '3-corners-flex' || det.method === 'paper-flex') ? 'flat' : 'orig';
+      if (det.autoRotatedDeg) safeDrawSourceFallback(scanCanvas);
+    } catch (err) {
+      console.warn('[HKN-ScanTN] Lỗi dò góc, fallback khung mặc định:', err);
+      const defRel = (tpl && tpl.defaultRelCorners) || [{ x: 0.05, y: 0.05 }, { x: 0.95, y: 0.05 }, { x: 0.95, y: 0.95 }, { x: 0.05, y: 0.95 }];
+      corners = defRel.map((p) => ({ x: p.x * sourceCanvas.width, y: p.y * sourceCanvas.height }));
+      cornerMethod = 'manual-adjust';
+      scanViewMode = 'orig';
+    }
+    if (window.HKNAiOcr && window.HKNAiOcr.prepareTopHeaderCanvases) {
+      try {
+        const pv = window.HKNAiOcr.prepareTopHeaderCanvases(sourceCanvas, corners);
+        if (pv && pv.headerPreviewDataUrl) {
+          setHeaderStripPreview(pv.headerPreviewDataUrl, '🧠 Đang tách mực & sao chép Họ tên / Mã SV...', '');
+        }
+      } catch (_) {}
+    }
+    updateFlatViewButton();
+    runOMRGrading(true, Boolean(opts.openAdvPopup), scanToken);
+    const alreadyFilled = Boolean($('scanStudentName').value.trim() && $('scanStudentId').value.trim());
+    if (batchFiles.length) { saveBatchSnapshot(batchIndex, false, alreadyFilled); scheduleBackgroundPrefetch(batchIndex); }
   }
 
   function rotateSourceImage90() {
     if (!hasLoadedImage) return;
+    const scanToken = ++currentScanToken;
     const ex = getActiveExam(), tpl = window.HKNTemplates.getTemplateById(state, ex ? ex.templateId : 'tpl_bgd4');
     const tmp = document.createElement('canvas');
     tmp.width = sourceCanvas.height; tmp.height = sourceCanvas.width;
@@ -839,84 +1291,416 @@
 
     sourceCanvas.width = tmp.width; sourceCanvas.height = tmp.height;
     sourceCanvas.getContext('2d').drawImage(tmp, 0, 0);
-    $('scanCanvas').width = sourceCanvas.width; $('scanCanvas').height = sourceCanvas.height;
-    const id = sourceCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
-    const det = window.HKNOMR.detectCornerMarkers(id, sourceCanvas.width, sourceCanvas.height, tpl);
-    corners = det.corners; cornerMethod = det.method;
-    runOMRGrading(true);
-    toast('Đã xoay ảnh 90° và quét lại!');
+    safeDrawSourceFallback($('scanCanvas'));
+
+    try {
+      const id = sourceCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
+      const det = window.HKNOMR.detectCornerMarkers(id, sourceCanvas.width, sourceCanvas.height, tpl);
+      corners = det.corners; cornerMethod = det.method;
+      scanViewMode = (det.method === '4-corners' || det.method === '3-corners-flex') ? 'flat' : 'orig';
+    } catch (_) {
+      scanViewMode = 'orig';
+    }
+    updateFlatViewButton();
+    runOMRGrading(true, false, scanToken);
+    if (batchFiles.length) saveBatchSnapshot(batchIndex, false);
+    toast('Đã xoay ảnh 90°, nắn phẳng 4 góc và quét lại!');
   }
 
-  function runOMRGrading(autoApplyHeader = false) {
-    const ex = getActiveExam();
-    const warnEl = $('scanCodeWarning');
-    if (!ex || !ex.keys.length) {
-      warnEl.style.display = 'flex';
-      warnEl.textContent = '⚠️ Chưa có mã đề đáp án nào! Vui lòng vào tab "🔑 Đáp án & Mã đề" để nạp đáp án trước.';
-      $('btnSaveResult').disabled = true;
+  function formatScoreDisplay(val) {
+    const n = Number(val || 0);
+    return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0$/, '');
+  }
+
+  function refreshAdvResultModalContent() {
+    const advCanvas = $('advResultCanvas');
+    const emptyBox = $('advResultEmpty');
+
+    if (!hasLoadedImage || !sourceCanvas.width || !sourceCanvas.height) {
+      if (advCanvas) advCanvas.style.display = 'none';
+      if (emptyBox) emptyBox.style.display = 'block';
       return;
     }
-    if (!hasLoadedImage || !corners) return;
 
-    const tpl = window.HKNTemplates.getTemplateById(state, ex.templateId);
-    const id = sourceCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
-    const analysis = window.HKNOMR.analyzeSheet(id, sourceCanvas.width, sourceCanvas.height, corners, tpl, ex.structure, ex.codeDigits, state.threshold);
+    if (advCanvas) advCanvas.style.display = 'block';
+    if (emptyBox) emptyBox.style.display = 'none';
+
+    const ex = getActiveExam();
+    const key = ex ? findKeyByCode(ex, $('scanExamCode').value) : null;
+    const isCutMode = Boolean(ex && ex.sheetMode === 'cut');
+    const sbd = $('scanStudentId').value.trim();
+    const stuName = $('scanStudentName').value.trim();
+    const clsName = ($('scanStudentClass') ? $('scanStudentClass').value.trim() : '') || (ex && getClassById(ex.classId) ? getClassById(ex.classId).name : '');
+
+    const aiStillRunning = Boolean(activeAiOcrPromise && activeAiOcrToken === currentScanToken);
+    const sbdEl = $('advResSbd'), nameEl = $('advResNameClass');
+    sbdEl.classList.toggle('adv-res-sync-wait', !sbd && aiStillRunning);
+    nameEl.classList.toggle('adv-res-sync-wait', !stuName && aiStillRunning);
+    sbdEl.textContent = sbd || (aiStillRunning ? '⏳ Đang đọc từ phiếu...' : (isCutMode ? '(Chưa có mã phách)' : '(Chưa nhận SBD)'));
+    nameEl.textContent = (stuName || (aiStillRunning ? '⏳ Đang đọc họ tên...' : '(Chưa nhận tên)')) + (clsName ? ` · ${clsName}` : '');
+
+    const totalEl = $('advResTotal');
+    const pills = [];
+    let g = null;
+
+    if (ex && key) {
+      ensureKeyLength(key, ex.structure);
+      g = window.HKNStorage.gradeSubmission(ex.structure, key, currentStudentAns);
+      $('advResCode').textContent = key.code;
+
+      totalEl.textContent = formatScoreDisplay(g.totalScore);
+      totalEl.classList.toggle('pass', g.totalScore >= 5);
+      totalEl.classList.toggle('low', g.totalScore < 5);
+
+      $('advResP1Row').style.display = ex.structure.p1Count > 0 ? 'flex' : 'none';
+      $('advResP1Count').textContent = `${g.p1Correct}/${g.p1Total}`;
+      $('advResP1Score').textContent = formatScoreDisplay(g.p1Score);
+      $('advResP1Score').classList.toggle('pass', g.p1Score >= (ex.structure.p1Points * 0.5));
+      $('advResP1Score').classList.toggle('low', g.p1Score < (ex.structure.p1Points * 0.5));
+
+      $('advResP2Row').style.display = ex.structure.p2Count > 0 ? 'flex' : 'none';
+      $('advResP2Count').textContent = `${g.p2SubCorrect}/${g.p2Total * 4} ý`;
+      $('advResP2Score').textContent = formatScoreDisplay(g.p2Score);
+      $('advResP2Score').classList.toggle('pass', g.p2Score > 0);
+      $('advResP2Score').classList.toggle('low', g.p2Score === 0);
+
+      $('advResP3Row').style.display = ex.structure.p3Count > 0 ? 'flex' : 'none';
+      $('advResP3Count').textContent = `${g.p3Correct}/${g.p3Total}`;
+      $('advResP3Score').textContent = formatScoreDisplay(g.p3Score);
+      $('advResP3Score').classList.toggle('pass', g.p3Score > 0);
+      $('advResP3Score').classList.toggle('low', g.p3Score === 0);
+
+      $('btnAdvResSave').disabled = $('btnSaveResult').disabled;
+      $('btnAdvResSaveAndNext').disabled = $('btnSaveResult').disabled;
+    } else {
+      const detCode = (lastAnalysis && lastAnalysis.detectedExamCode) ? `${lastAnalysis.detectedExamCode} (Chưa có đáp án)` : '(Chưa nạp đáp án)';
+      $('advResCode').textContent = detCode;
+      totalEl.textContent = '--';
+      totalEl.classList.remove('pass', 'low');
+      $('advResP1Row').style.display = (ex && ex.structure.p1Count > 0) ? 'flex' : 'none';
+      $('advResP1Count').textContent = ex ? `0/${ex.structure.p1Count}` : '0/0';
+      $('advResP1Score').textContent = '--';
+      $('advResP2Row').style.display = 'none';
+      $('advResP3Row').style.display = 'none';
+      $('btnAdvResSave').disabled = true;
+      $('btnAdvResSaveAndNext').disabled = true;
+      pills.push(`<span class="detect-pill warn">⚠ Chưa có mã đề đáp án — Hãy vào tab "Đáp án &amp; Mã đề" để nạp trước khi chấm điểm</span>`);
+    }
+
+    pills.push(`<span class="detect-pill ok">${isCutMode ? '✂ Chế độ Cắt phách' : '📄 Phiếu đầy đủ'}</span>`);
+    if (lastAnalysis && lastAnalysis.aiAutoAdapted) {
+      pills.push(`<span class="detect-pill ok">🧠 AI tự căn X/Y: ${escHtml(lastAnalysis.aiMatchedName)}</span>`);
+    } else if (lastAnalysis) {
+      pills.push(`<span class="detect-pill ok">🎯 Khớp tâm (${lastAnalysis.fitScore || 0}%)</span>`);
+    }
+    if ($('scanCodeWarning').style.display !== 'none' && ex && ex.keys.length) {
+      pills.push(`<span class="detect-pill err">⚠ Kiểm tra lại Mã đề</span>`);
+    }
+    $('advResMetaStrip').innerHTML = pills.join('');
+
+    try {
+      const viewMode = (lastAnalysis && lastAnalysis.rectCanvas) ? 'flat' : 'orig';
+      window.HKNOMR.drawOverlay(advCanvas.getContext('2d'), sourceCanvas, corners, lastAnalysis, currentStudentAns, key || null, g, false, viewMode, true);
+    } catch (err) {
+      console.warn('[HKN-ScanTN] drawOverlay lỗi, fallback vẽ ảnh gốc:', err);
+      safeDrawSourceFallback(advCanvas);
+    }
+  }
+
+  function openAdvResultModal() {
+    if (!hasLoadedImage) {
+      toast('Chưa có ảnh phiếu để xem. Hãy chọn Ảnh / PDF hoặc mở Camera trước!');
+      return;
+    }
+    refreshAdvResultModalContent();
+    $('advResultModal').classList.add('open');
+  }
+
+  function closeAdvResultModal() {
+    $('advResultModal').classList.remove('open');
+  }
+
+  function triggerAutoAiHeaderOcr(scanToken = currentScanToken) {
+    activeAiOcrToken = scanToken;
+    const p = runAiHeaderOcr(true, scanToken).finally(() => {
+      if (activeAiOcrToken === scanToken) activeAiOcrPromise = null;
+    });
+    activeAiOcrPromise = p;
+    return p;
+  }
+
+  async function ensureAiOcrReadyBeforeSave(maxWaitMs = 4500) {
+    if (!activeAiOcrPromise || activeAiOcrToken !== currentScanToken) return;
+    if ($('scanStudentName').value.trim() && $('scanStudentId').value.trim()) return;
+    toast('⏳ Đang chờ AI hoàn tất sao chép Họ tên & Mã SV rồi lưu...');
+    try {
+      await Promise.race([
+        activeAiOcrPromise,
+        new Promise((r) => setTimeout(r, maxWaitMs))
+      ]);
+    } catch (_) {}
+  }
+
+  async function runAiHeaderOcr(silent = false, expectedToken = currentScanToken) {
+    if (!hasLoadedImage || !window.HKNAiOcr) return;
+    const ex = getActiveExam();
+    if (!ex) return;
+    const cl = getClassById(ex.classId);
+    if ($('scanStudentClass') && !$('scanStudentClass').value.trim() && cl) {
+      $('scanStudentClass').value = cl.name;
+    }
+    setAiCopyInputsState('copying');
+    if ($('headerOcrBadge')) {
+      $('headerOcrBadge').textContent = '⏳ AI đang tự động sao chép Họ tên & Mã SV...';
+      $('headerOcrBadge').className = 'header-ocr-badge';
+    }
+    try {
+      const validOmrSbd = (lastAnalysis && lastAnalysis.sbdGridVerified && lastAnalysis.detectedSbd) ? lastAnalysis.detectedSbd : '';
+      const res = await window.HKNAiOcr.scanHeaderInfoWithAI({
+        sourceCanvas,
+        corners,
+        state,
+        activeClassId: ex.classId,
+        filename: currentLoadedFilename,
+        omrSbd: validOmrSbd,
+        omrCode: lastAnalysis ? lastAnalysis.detectedExamCode : '',
+        sheetMode: ex.sheetMode === 'cut' ? 'cut' : 'full',
+        onStatus: (msg) => {
+          if (expectedToken === currentScanToken && $('headerOcrBadge')) $('headerOcrBadge').textContent = msg;
+          if (!silent && expectedToken === currentScanToken) toast(msg);
+        }
+      });
+      if (!res || expectedToken !== currentScanToken) return;
+
+      if (res.headerPreviewDataUrl) {
+        setHeaderStripPreview(res.headerPreviewDataUrl);
+      }
+
+      // AI TỰ ĐỘNG SAO CHÉP thẳng Họ tên & Mã SV của chính tờ phiếu này vào đúng 2 ô đích (không cần giáo viên bấm nút!)
+      let changed = false;
+      if (res.studentId) {
+        $('scanStudentId').value = res.studentId;
+        changed = true;
+      }
+      if (res.studentName) {
+        $('scanStudentName').value = res.studentName;
+        changed = true;
+      }
+      if (res.className && $('scanStudentClass')) {
+        $('scanStudentClass').value = res.className;
+      }
+
+      setAiCopyInputsState(changed ? 'copied' : 'idle');
+
+      // Đối chiếu chéo Mã đề viết tay nếu OMR không đọc được hoặc đọc lệch mã chưa có trong danh sách đáp án
+      const handCode = res.handwrittenCode || res.examCode || '';
+      const curOmrCode = lastAnalysis ? lastAnalysis.detectedExamCode : '';
+      const omrMatchedKey = curOmrCode ? findKeyByCode(ex, curOmrCode) : null;
+      if (handCode && !omrMatchedKey) {
+        const handMatched = findKeyByCode(ex, handCode);
+        if (handMatched) {
+          $('scanExamCode').value = handMatched.code;
+          $('scanManualCode').value = handMatched.code;
+          $('scanCodeWarning').style.display = 'none';
+          recomputeAndRenderGrade(false);
+        }
+      }
+
+      if ($('headerOcrBadge')) {
+        const finalId = $('scanStudentId').value.trim();
+        const finalName = $('scanStudentName').value.trim();
+        if (finalName && finalId) {
+          const basis = res.matchedBy === 'SBD-Suffix' || res.matchedBy === 'SBD-Exact'
+            ? `Khớp SBD ${res.rawReadId || finalId}`
+            : (res.idAutoFilledFromRoster ? 'Khớp Họ tên -> Tự lấy Mã SV' : 'Khớp đầu phiếu');
+          $('headerOcrBadge').textContent = `✓ ${basis}: ${finalName} (${finalId})`;
+          $('headerOcrBadge').className = 'header-ocr-badge ok';
+        } else if (finalName) {
+          $('headerOcrBadge').textContent = `✓ AI đã sao chép tên: ${finalName} (Chưa có Mã SV trong DS lớp)`;
+          $('headerOcrBadge').className = 'header-ocr-badge warn';
+        } else if (finalId) {
+          $('headerOcrBadge').textContent = `✓ AI đã sao chép Mã SV: ${finalId} (Chưa rõ tên)`;
+          $('headerOcrBadge').className = 'header-ocr-badge warn';
+        } else if (res.geminiError) {
+          $('headerOcrBadge').textContent = `⚠ Lỗi Gemini Key (${res.geminiError}) — Vào Cài đặt bấm Kiểm tra Key`;
+          $('headerOcrBadge').className = 'header-ocr-badge warn';
+        } else if (res.rejectedGibberish) {
+          $('headerOcrBadge').textContent = state.geminiApiKey
+            ? '⚠ Chữ viết tay trên ảnh bị mờ/lệch — Bấm ↻ Đọc lại đầu phiếu hoặc chụp rõ hơn'
+            : '⚠ Chưa gắn Gemini Key (bấm vào đây để mở Cài đặt dán Key đọc chữ viết tay)';
+          $('headerOcrBadge').className = 'header-ocr-badge warn';
+        } else {
+          $('headerOcrBadge').textContent = state.geminiApiKey
+            ? '⚠ Chưa rõ chữ viết tay trên đầu phiếu — Bấm ↻ Đọc lại đầu phiếu'
+            : '⚠ Chưa gắn Gemini Key (bấm vào đây để mở Cài đặt dán Key đọc chữ viết tay)';
+          $('headerOcrBadge').className = 'header-ocr-badge warn';
+        }
+      }
+
+      if (batchFiles.length) saveBatchSnapshot(batchIndex, false, true);
+      if ($('advResultModal').classList.contains('open')) refreshAdvResultModalContent();
+      if (!silent) {
+        toast(changed
+          ? `✓ AI đã tự sao chép: ${$('scanStudentName').value || '(Trống)'} · Mã SV: ${$('scanStudentId').value || '(Trống)'}`
+          : 'Nét chữ viết tay mờ — hãy gắn Gemini Vision Key miễn phí trong Cài đặt hoặc gõ vài chữ tên để tự khớp DS lớp!');
+      }
+    } catch (e) {
+      if (expectedToken === currentScanToken) {
+        setAiCopyInputsState('idle');
+        if ($('headerOcrBadge')) {
+          $('headerOcrBadge').textContent = '⚠ Lỗi đọc đầu phiếu — Nhập tên/Mã SV để tự khớp DS lớp';
+          $('headerOcrBadge').className = 'header-ocr-badge warn';
+        }
+        if (!silent) toast('Không chạy được bộ AI tự sao chép: ' + (e.message || e));
+      }
+    }
+  }
+
+  function runOMRGrading(autoApplyHeader = false, openPopupAfter = false, scanToken = currentScanToken) {
+    const ex = getActiveExam();
+    const warnEl = $('scanCodeWarning');
+    if (!hasLoadedImage || !sourceCanvas.width || !sourceCanvas.height) return;
+
+    const hasKeys = Boolean(ex && ex.keys && ex.keys.length > 0);
+    const isCutMode = Boolean(ex && ex.sheetMode === 'cut');
+    const tpl = window.HKNTemplates.getTemplateById(state, ex ? ex.templateId : 'tpl_bgd4');
+
+    let analysis = null;
+    try {
+      const dummyStructure = ex ? ex.structure : { p1Count: 40, p2Count: 0, p3Count: 0 };
+      const codeDigits = ex ? ex.codeDigits : 4;
+      analysis = window.HKNOMR.analyzeSheet(
+        sourceCanvas, sourceCanvas.width, sourceCanvas.height, corners, tpl,
+        dummyStructure, codeDigits, state.threshold, state.aiTeacherMode !== false
+      );
+    } catch (err) {
+      console.warn('[HKN-ScanTN] analyzeSheet lỗi, hiển thị ảnh gốc an toàn:', err);
+      analysis = null;
+      scanViewMode = 'orig';
+    }
+
+    lastAnalysis = analysis;
+    if (analysis) {
+      currentStudentAns = {
+        p1: [...analysis.p1],
+        p2: analysis.p2.map((q) => [...q]),
+        p3: [...analysis.p3]
+      };
+    } else {
+      currentStudentAns = { p1: [], p2: [], p3: [] };
+    }
 
     let codeMismatch = '';
-    if (autoApplyHeader && analysis.detectedExamCode) {
-      const matched = findKeyByCode(ex, analysis.detectedExamCode);
+    if (autoApplyHeader && analysis && analysis.detectedExamCode) {
+      const matched = hasKeys ? findKeyByCode(ex, analysis.detectedExamCode) : null;
       if (matched) {
         $('scanExamCode').value = matched.code;
         $('scanManualCode').value = matched.code;
       } else if (analysis.codeComplete) {
         $('scanManualCode').value = analysis.detectedExamCode;
-        codeMismatch = `⚠️ Phiếu tô Mã đề "${analysis.detectedExamCode}" chưa có trong danh sách đáp án! Hãy nạp đáp án Mã đề ${analysis.detectedExamCode} hoặc chọn/gõ lại mã đề đúng.`;
+        if (hasKeys) {
+          codeMismatch = `⚠️ Phiếu tô Mã đề "${analysis.detectedExamCode}" chưa có trong danh sách đáp án! Hãy nạp đáp án Mã đề ${analysis.detectedExamCode} hoặc chọn/gõ lại mã đề đúng.`;
+        }
       }
     }
 
-    if (autoApplyHeader && analysis.detectedSbd) {
-      $('scanStudentId').value = analysis.detectedSbd;
-      const st = lookupStudentInExam(ex, analysis.detectedSbd);
-      $('scanStudentName').value = st ? st.name : '';
+    const activeCl = ex ? getClassById(ex.classId) : null;
+    if (autoApplyHeader) {
+      if ($('scanStudentClass')) $('scanStudentClass').value = activeCl ? activeCl.name : '';
+      if (analysis && analysis.detectedSbd) {
+        $('scanStudentId').value = analysis.detectedSbd;
+        const st = ex ? lookupStudentInExam(ex, analysis.detectedSbd) : null;
+        $('scanStudentName').value = st ? st.name : '';
+      } else {
+        $('scanStudentId').value = '';
+        $('scanStudentName').value = '';
+      }
     }
 
-    lastAnalysis = analysis;
-    currentStudentAns = {
-      p1: [...analysis.p1],
-      p2: analysis.p2.map((q) => [...q]),
-      p3: [...analysis.p3]
-    };
-
+    const tiltTxt = (analysis && Math.abs(analysis.tiltDeg || 0) >= 0.6) ? ` (tự nắn ${analysis.tiltDeg}°)` : '';
     const methodMap = {
-      '4-corners': '<span class="detect-pill ok">✓ Đúng 4 góc đen</span>',
-      '3-corners-flex': '<span class="detect-pill ok">✓ Linh hoạt 3 góc (tự nội suy góc 4)</span>',
-      'paper-flex': '<span class="detect-pill warn">⚠ Chế độ linh hoạt khung giấy (kéo 4 chấm nếu lệch)</span>',
-      'manual-adjust': '<span class="detect-pill warn">⚠ Kéo 4 chấm xanh vào 4 góc phiếu</span>'
+      '4-corners': `<span class="detect-pill ok">✓ Đúng 4 góc đen${tiltTxt}</span>`,
+      '3-corners-flex': `<span class="detect-pill ok">✓ Linh hoạt 3 góc${tiltTxt}</span>`,
+      'paper-flex': `<span class="detect-pill warn">⚠ Khung giấy tự động</span>`,
+      'manual-adjust': `<span class="detect-pill warn">⚠ Kéo 4 chấm xanh</span>`
     };
-    const sbdPill = analysis.detectedSbd
+    const aiPill = analysis
+      ? (analysis.aiAutoAdapted
+          ? `<span class="detect-pill ok">🧠 AI tự chỉnh X/Y (${escHtml(analysis.aiMatchedName)})</span>`
+          : `<span class="detect-pill ok">🎯 Khớp tâm (${analysis.fitScore}%)</span>`)
+      : '<span class="detect-pill warn">⚠ Đang xem ảnh gốc</span>';
+
+    // NỘI DUNG 5: Mặc định hiển thị Phiếu đầy đủ; CHỈ hiển thị Cắt phách khi giáo viên tự chọn!
+    const modePill = isCutMode
+      ? '<span class="detect-pill warn">✂ Chế độ Cắt phách</span>'
+      : '<span class="detect-pill ok">📄 Phiếu đầy đủ</span>';
+    const sbdPill = (analysis && analysis.detectedSbd)
       ? `<span class="detect-pill ok">SBD: ${escHtml(analysis.detectedSbd)}</span>`
-      : '<span class="detect-pill warn">SBD: Chưa tô (nhập tay)</span>';
-    const codePill = analysis.detectedExamCode
-      ? (findKeyByCode(ex, analysis.detectedExamCode)
+      : (isCutMode ? '<span class="detect-pill warn">Mã phách: Đọc AI / Nhập tay</span>' : '<span class="detect-pill ok">AI tự đọc Tên/SBD</span>');
+    const codePill = (analysis && analysis.detectedExamCode)
+      ? (hasKeys && findKeyByCode(ex, analysis.detectedExamCode)
         ? `<span class="detect-pill ok">Mã đề: ${escHtml(analysis.detectedExamCode)} (Khớp)</span>`
         : `<span class="detect-pill err">Mã đề: ${escHtml(analysis.detectedExamCode)} (Chưa có đáp án)</span>`)
       : '<span class="detect-pill warn">Mã đề: Chọn / Gõ tay</span>';
 
-    $('omrDetectStrip').innerHTML = (methodMap[cornerMethod] || '') + sbdPill + codePill;
+    $('omrDetectStrip').innerHTML = (methodMap[cornerMethod] || '') + modePill + aiPill + sbdPill + codePill;
 
-    if (codeMismatch) {
+    if (!hasKeys) {
+      warnEl.style.display = 'flex';
+      warnEl.textContent = '⚠️ Chưa có mã đề đáp án nào! Ảnh phiếu đã được tự nắn thẳng 4 góc — hãy vào tab "🔑 Đáp án & Mã đề" để nạp đáp án trước khi tính điểm & lưu.';
+      $('btnSaveResult').disabled = true;
+      $('resScore').textContent = '--';
+      $('resP1Info').textContent = ex ? `0/${ex.structure.p1Count} (--)` : '0/0 (0đ)';
+      $('resP2Info').textContent = '--';
+      $('resP3Info').textContent = '--';
+
+      try {
+        window.HKNOMR.drawOverlay($('scanCanvas').getContext('2d'), sourceCanvas, corners, lastAnalysis, currentStudentAns, null, null, true, scanViewMode, false);
+      } catch (_) {
+        safeDrawSourceFallback($('scanCanvas'));
+      }
+      updateFlatViewButton();
+
+      const p1Detected = analysis ? analysis.p1.filter(Boolean).length : 0;
+      $('scanReviewWrap').innerHTML = `
+        <div class="alert alert-info" style="flex-direction:column;gap:6px">
+          <div><b>👁 Chế độ xem trước (Chưa nạp đáp án):</b> Đã tự nắn phẳng &amp; nhận diện được <b>${p1Detected}</b> ô tô Phần I${analysis && analysis.detectedExamCode ? `, Mã đề <b>${escHtml(analysis.detectedExamCode)}</b>` : ''}.</div>
+          <div style="font-size:0.8rem">Vào thẻ <b>🔑 Đáp án &amp; Mã đề</b> để nạp đáp án, sau đó quay lại đây để hệ thống tự chấm điểm ngay.</div>
+        </div>
+      `;
+    } else if (codeMismatch) {
       warnEl.style.display = 'flex'; warnEl.textContent = codeMismatch;
       recomputeAndRenderGrade(true);
     } else {
       warnEl.style.display = 'none';
       recomputeAndRenderGrade(false);
     }
+
+    if (autoApplyHeader && state.autoAiOcr !== false && (!$('scanStudentName').value.trim() || !$('scanStudentId').value.trim())) {
+      triggerAutoAiHeaderOcr(scanToken);
+    }
+
+    if (openPopupAfter && state.advResultPopup !== false) {
+      openAdvResultModal();
+    }
   }
 
   function recomputeAndRenderGrade(lockSave = false) {
     const ex = getActiveExam();
-    const key = findKeyByCode(ex, $('scanExamCode').value);
-    if (!ex || !key) { $('btnSaveResult').disabled = true; return; }
+    const key = ex ? findKeyByCode(ex, $('scanExamCode').value) : null;
+    if (!ex || !key) {
+      $('btnSaveResult').disabled = true;
+      if (hasLoadedImage) {
+        try {
+          window.HKNOMR.drawOverlay($('scanCanvas').getContext('2d'), sourceCanvas, corners, lastAnalysis, currentStudentAns, null, null, true, scanViewMode, false);
+        } catch (_) {
+          safeDrawSourceFallback($('scanCanvas'));
+        }
+        if ($('advResultModal').classList.contains('open')) refreshAdvResultModalContent();
+      }
+      updateFlatViewButton();
+      return;
+    }
     ensureKeyLength(key, ex.structure);
 
     const g = window.HKNStorage.gradeSubmission(ex.structure, key, currentStudentAns);
@@ -926,7 +1710,6 @@
     $('resP3Info').textContent = `${g.p3Score}đ`;
     $('btnSaveResult').disabled = lockSave;
 
-    // Rà soát các câu có 2 ô tô (đã ưu tiên ô đậm nhất) hoặc bỏ trống
     const prefDarkNums = [], blankNums = [];
     for (let i = 0; i < ex.structure.p1Count; i++) {
       const st = lastAnalysis && lastAnalysis.p1Status ? lastAnalysis.p1Status[i] : 'ok';
@@ -941,10 +1724,15 @@
     else revWarn.style.display = 'none';
 
     if (hasLoadedImage && corners) {
-      window.HKNOMR.drawOverlay($('scanCanvas').getContext('2d'), sourceCanvas, corners, lastAnalysis, currentStudentAns, key, g, true);
+      try {
+        window.HKNOMR.drawOverlay($('scanCanvas').getContext('2d'), sourceCanvas, corners, lastAnalysis, currentStudentAns, key, g, true, scanViewMode, false);
+      } catch (_) {
+        safeDrawSourceFallback($('scanCanvas'));
+      }
+      if ($('advResultModal').classList.contains('open')) refreshAdvResultModalContent();
     }
+    updateFlatViewButton();
 
-    // Dựng lưới rà soát & sửa tay đủ 3 phần
     const wrap = $('scanReviewWrap');
     wrap.innerHTML = '';
 
@@ -973,6 +1761,7 @@
             currentStudentAns.p1[i] = currentStudentAns.p1[i] === o ? '' : o;
             if (lastAnalysis && lastAnalysis.p1Status) lastAnalysis.p1Status[i] = 'ok';
             recomputeAndRenderGrade(lockSave);
+            if (batchFiles.length) saveBatchSnapshot(batchIndex, false);
           });
           ow.appendChild(b);
         });
@@ -1007,6 +1796,7 @@
             b.addEventListener('click', () => {
               currentStudentAns.p2[q][s] = currentStudentAns.p2[q][s] === v ? '' : v;
               recomputeAndRenderGrade(lockSave);
+              if (batchFiles.length) saveBatchSnapshot(batchIndex, false);
             });
             ow.appendChild(b);
           });
@@ -1030,6 +1820,7 @@
         f.querySelector('input').addEventListener('change', (ev) => {
           currentStudentAns.p3[q] = ev.target.value.trim();
           recomputeAndRenderGrade(lockSave);
+          if (batchFiles.length) saveBatchSnapshot(batchIndex, false);
         });
         g3.appendChild(f);
       }
@@ -1037,31 +1828,35 @@
     }
   }
 
-  function saveCurrentGradedPaper() {
+  function saveCurrentGradedPaper(silent = false) {
     const ex = getActiveExam();
-    const key = findKeyByCode(ex, $('scanExamCode').value);
-    if (!ex || !key) { toast('Chưa chọn đúng Mã đề có đáp án!'); return false; }
+    const key = ex ? findKeyByCode(ex, $('scanExamCode').value) : null;
+    if (!ex || !key) { if (!silent) toast('Chưa có mã đề đáp án hợp lệ! Hãy nạp đáp án trước khi lưu.'); return false; }
 
-    const studentId = $('scanStudentId').value.trim() || `SV${String(ex.results.length + 1).padStart(4, '0')}`;
+    const studentId = $('scanStudentId').value.trim() || `HV${String(ex.results.length + 1).padStart(4, '0')}`;
     const matched = lookupStudentInExam(ex, studentId);
     const studentName = $('scanStudentName').value.trim() || (matched ? matched.name : '(Chưa nhập tên)');
+    const activeCl = getClassById(ex.classId);
+    const className = ($('scanStudentClass') ? $('scanStudentClass').value.trim() : '') || (activeCl ? activeCl.name : '');
     const g = window.HKNStorage.gradeSubmission(ex.structure, key, currentStudentAns);
 
     let gradedImage = '';
     if (hasLoadedImage && corners) {
-      const fullClean = document.createElement('canvas');
-      fullClean.width = sourceCanvas.width; fullClean.height = sourceCanvas.height;
-      window.HKNOMR.drawOverlay(fullClean.getContext('2d'), sourceCanvas, corners, lastAnalysis, currentStudentAns, key, g, false);
-      const sc = Math.min(1, 740 / fullClean.width);
-      const small = document.createElement('canvas');
-      small.width = Math.round(fullClean.width * sc); small.height = Math.round(fullClean.height * sc);
-      small.getContext('2d').drawImage(fullClean, 0, 0, small.width, small.height);
-      gradedImage = small.toDataURL('image/jpeg', 0.74);
+      try {
+        const saveMode = (lastAnalysis && lastAnalysis.rectCanvas) ? 'flat' : 'orig';
+        const fullClean = document.createElement('canvas');
+        window.HKNOMR.drawOverlay(fullClean.getContext('2d'), sourceCanvas, corners, lastAnalysis, currentStudentAns, key, g, false, saveMode, false);
+        const sc = Math.min(1, 780 / fullClean.width);
+        const small = document.createElement('canvas');
+        small.width = Math.round(fullClean.width * sc); small.height = Math.round(fullClean.height * sc);
+        small.getContext('2d').drawImage(fullClean, 0, 0, small.width, small.height);
+        gradedImage = small.toDataURL('image/jpeg', 0.78);
+      } catch (_) {}
     }
 
     const record = {
       uid: Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-      studentId, studentName, examCode: key.code,
+      studentId, studentName, className, examCode: key.code,
       p1Correct: g.p1Correct, p1Total: g.p1Total, p1Score: g.p1Score,
       p2Score: g.p2Score, p3Score: g.p3Score, score: g.totalScore,
       answers: JSON.parse(JSON.stringify(currentStudentAns)),
@@ -1071,18 +1866,19 @@
 
     const dupIdx = ex.results.findIndex((r) => r.studentId === studentId);
     if (dupIdx !== -1) {
-      if (confirm(`SBD ${studentId} (${studentName}) đã có trong lịch sử (${ex.results[dupIdx].score.toFixed(2)}đ). OK để CẬP NHẬT điểm mới (${g.totalScore.toFixed(2)}đ)?`)) {
+      if (silent || confirm(`SBD ${studentId} (${studentName}) đã có trong lịch sử (${ex.results[dupIdx].score.toFixed(2)}đ). OK để CẬP NHẬT điểm mới (${g.totalScore.toFixed(2)}đ)?`)) {
         ex.results[dupIdx] = record;
       } else ex.results.push(record);
     } else ex.results.push(record);
 
+    if (batchFiles.length) saveBatchSnapshot(batchIndex, true);
     persist();
     renderExamDetail();
-    toast(`Đã lưu lịch sử: ${studentName} (${studentId}) · Mã đề ${key.code} · ${g.totalScore.toFixed(2)} điểm!`);
+    updateBatchBar();
+    if (!silent) toast(`Đã lưu lịch sử: ${studentName} (${studentId}${className ? ' · ' + className : ''}) · Đề ${key.code} · ${g.totalScore.toFixed(2)}đ!`);
     return true;
   }
 
-  // Kéo chỉnh 4 góc tay
   function initCanvasCornerDrag() {
     const canvas = $('scanCanvas');
     const getPos = (ev) => {
@@ -1093,8 +1889,12 @@
     };
     const onDown = (ev) => {
       if (!hasLoadedImage || !corners) return;
+      if (scanViewMode === 'flat') {
+        toast('Đang xem ảnh nắn phẳng. Bấm "📐 Đang xem ảnh đã nắn phẳng" để chuyển sang ảnh gốc kéo 4 góc!');
+        return;
+      }
       const pt = getPos(ev);
-      const hitR = Math.max(28, canvas.width * 0.038);
+      const hitR = Math.max(30, canvas.width * 0.042);
       draggingCorner = corners.findIndex((c) => Math.hypot(c.x - pt.x, c.y - pt.y) <= hitR);
       if (draggingCorner !== -1) ev.preventDefault();
     };
@@ -1103,73 +1903,346 @@
       ev.preventDefault();
       const pt = getPos(ev);
       corners[draggingCorner] = { x: Math.max(0, Math.min(canvas.width, pt.x)), y: Math.max(0, Math.min(canvas.height, pt.y)) };
-      const ex = getActiveExam(), key = findKeyByCode(ex, $('scanExamCode').value);
-      window.HKNOMR.drawOverlay(canvas.getContext('2d'), sourceCanvas, corners, lastAnalysis, currentStudentAns, key, null, true);
+      const ex = getActiveExam(), key = ex ? findKeyByCode(ex, $('scanExamCode').value) : null;
+      window.HKNOMR.drawOverlay(canvas.getContext('2d'), sourceCanvas, corners, lastAnalysis, currentStudentAns, key, null, true, 'orig', false);
     };
-    const onUp = () => { if (draggingCorner !== -1) { draggingCorner = -1; runOMRGrading(true); } };
+    const onUp = () => { if (draggingCorner !== -1) { draggingCorner = -1; runOMRGrading(true, false); if (batchFiles.length) saveBatchSnapshot(batchIndex, false); } };
 
     canvas.addEventListener('mousedown', onDown); window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
     canvas.addEventListener('touchstart', onDown, { passive: false }); window.addEventListener('touchmove', onMove, { passive: false }); window.addEventListener('touchend', onUp);
   }
 
+  // ---- CAMERA QUÉT 4 GÓC TOÀN MÀN HÌNH (HKN-ScanTN) ----
+  function playSnapBeep() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1180, ctx.currentTime);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.09);
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(); osc.stop(ctx.currentTime + 0.1);
+      setTimeout(() => { try { ctx.close(); } catch (_) {} }, 160);
+    } catch (_) {}
+  }
+
+  function getAdvTargetBoxesForViewport(W, H) {
+    // Chừa khoảng thoáng phía trên (~10%) để phần Họ tên & SBD đầu phiếu nằm gọn trong ảnh Camera,
+    // đồng thời mở rộng 4 ô vuông sáng góc (29% x 20%) giúp rà 1 lần khớp ngay tức thì!
+    const safeTop = Math.max(66, H * 0.10);
+    const safeBot = Math.max(94, H * 0.13);
+    const availH = Math.max(240, H - safeTop - safeBot);
+    const availW = Math.max(200, W - 16);
+    let sheetW = Math.min(availW, availH * 0.74);
+    let sheetH = sheetW / 0.74;
+    if (sheetH > availH) { sheetH = availH; sheetW = sheetH * 0.74; }
+    const x0 = (W - sheetW) / 2;
+    const y0 = safeTop + (availH - sheetH) / 2;
+    const bw = Math.round(sheetW * 0.29);
+    const bh = Math.round(sheetH * 0.20);
+    return {
+      sheetRect: { x: x0, y: y0, w: sheetW, h: sheetH },
+      boxesPx: [
+        { x: x0, y: y0, w: bw, h: bh },
+        { x: x0 + sheetW - bw, y: y0, w: bw, h: bh },
+        { x: x0 + sheetW - bw, y: y0 + sheetH - bh, w: bw, h: bh },
+        { x: x0, y: y0 + sheetH - bh, w: bw, h: bh }
+      ]
+    };
+  }
+
+  function mapScreenBoxToVideoRel(boxPx, viewW, viewH, vidW, vidH) {
+    const scale = Math.max(viewW / vidW, viewH / vidH);
+    const dispW = vidW * scale, dispH = vidH * scale;
+    const offX = (viewW - dispW) / 2, offY = (viewH - dispH) / 2;
+    const toRelX = (px) => Math.max(0, Math.min(1, (px - offX) / dispW));
+    const toRelY = (py) => Math.max(0, Math.min(1, (py - offY) / dispH));
+    return {
+      x0: toRelX(boxPx.x), y0: toRelY(boxPx.y),
+      x1: toRelX(boxPx.x + boxPx.w), y1: toRelY(boxPx.y + boxPx.h),
+      fromRelX: (rx) => offX + rx * dispW,
+      fromRelY: (ry) => offY + ry * dispH
+    };
+  }
+
+  function drawAdvCameraOverlay(ovCanvas, layout, liveResult) {
+    const W = ovCanvas.width, H = ovCanvas.height;
+    const ctx = ovCanvas.getContext('2d');
+    ctx.clearRect(0, 0, W, H);
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(7, 20, 44, 0.40)';
+    ctx.fillRect(0, 0, W, H);
+    layout.boxesPx.forEach((b) => ctx.clearRect(b.x, b.y, b.w, b.h));
+
+    layout.boxesPx.forEach((b, idx) => {
+      const hit = liveResult && liveResult.foundScreen && liveResult.foundScreen[idx];
+      ctx.strokeStyle = hit ? '#22c55e' : '#60a5fa';
+      ctx.lineWidth = hit ? 4.2 : 2.6;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+
+      const len = 16;
+      ctx.strokeStyle = hit ? '#22c55e' : '#ffffff';
+      ctx.lineWidth = hit ? 4.8 : 3.2;
+      ctx.beginPath();
+      if (idx === 0) { ctx.moveTo(b.x, b.y + len); ctx.lineTo(b.x, b.y); ctx.lineTo(b.x + len, b.y); }
+      if (idx === 1) { ctx.moveTo(b.x + b.w - len, b.y); ctx.lineTo(b.x + b.w, b.y); ctx.lineTo(b.x + b.w, b.y + len); }
+      if (idx === 2) { ctx.moveTo(b.x + b.w, b.y + b.h - len); ctx.lineTo(b.x + b.w, b.y + b.h); ctx.lineTo(b.x + b.w - len, b.y + b.h); }
+      if (idx === 3) { ctx.moveTo(b.x + len, b.y + b.h); ctx.lineTo(b.x, b.y + b.h); ctx.lineTo(b.x, b.y + b.h - len); }
+      ctx.stroke();
+
+      if (hit) {
+        ctx.beginPath();
+        ctx.arc(hit.x, hit.y, 7.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#22c55e';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
+    });
+
+    if (liveResult && (liveResult.validQuad || liveResult.inferred4th) && liveResult.foundScreen.every(Boolean)) {
+      const pts = liveResult.foundScreen;
+      ctx.strokeStyle = '#22c55e';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < 4; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function startAdvCameraLoop() {
+    clearInterval(camLiveTimer);
+    camLiveLockCount = 0;
+    let camSnapping = false;
+    const ov = $('advCamOverlay');
+    const pill = $('advCamStatusPill');
+    const v = $('advCamVideo');
+
+    // Quét siêu nhạy chu kỳ 105ms (~10 FPS): KHÓA ĐỦ 4 GÓC LẦN 1 LÀ CHỤP & QUÉT NGAY LẬP TỨC!
+    camLiveTimer = setInterval(() => {
+      if (camSnapping || !camStream || !v || v.readyState < 2 || !v.videoWidth) return;
+      const W = ov.clientWidth || window.innerWidth;
+      const H = ov.clientHeight || window.innerHeight;
+      if (ov.width !== W || ov.height !== H) { ov.width = W; ov.height = H; }
+
+      const layout = getAdvTargetBoxesForViewport(W, H);
+      const mappers = layout.boxesPx.map((b) => mapScreenBoxToVideoRel(b, W, H, v.videoWidth, v.videoHeight));
+      let det = null;
+      try {
+        det = window.HKNOMR.detectCameraTargetZones(v, mappers, camScratchCanvas);
+      } catch (_) {}
+
+      const foundScreen = [null, null, null, null];
+      if (det && det.foundRel) {
+        for (let i = 0; i < 4; i++) {
+          if (det.foundRel[i]) {
+            foundScreen[i] = {
+              x: mappers[i].fromRelX(det.foundRel[i].x),
+              y: mappers[i].fromRelY(det.foundRel[i].y)
+            };
+          }
+        }
+      }
+
+      drawAdvCameraOverlay(ov, layout, det ? { foundScreen, validQuad: det.validQuad, inferred4th: det.inferred4th } : null);
+
+      const autoOn = $('chkAdvCamAuto') && $('chkAdvCamAuto').checked;
+
+      // TRƯỜNG HỢP 1: KHỚP ĐỦ 4/4 GÓC LẦN ĐẦU TIÊN -> TỰ ĐỘNG CHỤP & QUÉT NGAY (KHÔNG CHỜ LẦN 2!)
+      if (det && det.validQuad) {
+        pill.classList.add('locked');
+        pill.textContent = autoOn
+          ? `✓ Khớp 4/4 góc — Đang tự chụp & chấm ngay!`
+          : `✓ Đã khóa đủ 4/4 góc! Bấm 📸 để chụp ngay`;
+
+        if (autoOn) {
+          camSnapping = true;
+          clearInterval(camLiveTimer);
+          camLiveTimer = 0;
+          const stage = $('advCamModal').querySelector('.adv-cam-stage');
+          if (stage) { stage.classList.remove('snap-flash'); void stage.offsetWidth; stage.classList.add('snap-flash'); }
+          playSnapBeep();
+          setTimeout(() => captureFromAdvCameraAndGrade(), 55);
+          return;
+        }
+      } else if (det && det.inferred4th) {
+        // TRƯỜNG HỢP 2: KHỚP 3/4 GÓC RÕ + SUY LUẬN ĐÚNG GÓC 4 (khi 1 góc bị bóng tay) -> tự chụp sau 2 nhịp (210ms)
+        camLiveLockCount++;
+        pill.classList.add('locked');
+        pill.textContent = autoOn
+          ? `✓ Khớp 3/4 góc + tự định vị góc 4 — Tự chụp ngay...`
+          : `✓ Định vị xong 4 góc! Bấm 📸 để chụp`;
+        if (autoOn && camLiveLockCount >= 2) {
+          camSnapping = true;
+          clearInterval(camLiveTimer);
+          camLiveTimer = 0;
+          playSnapBeep();
+          setTimeout(() => captureFromAdvCameraAndGrade(), 55);
+          return;
+        }
+      } else {
+        camLiveLockCount = 0;
+        pill.classList.remove('locked');
+        const h = det ? det.hits : 0;
+        pill.textContent = h > 0
+          ? `Đã thấy ${h}/4 góc đen — Rà nhẹ vào 4 ô sáng để tự chụp ngay`
+          : 'Rà 4 ô vuông đen ở 4 góc phiếu vào 4 khung sáng';
+      }
+    }, 105);
+  }
+
+  function captureFromAdvCameraAndGrade() {
+    const v = $('advCamVideo');
+    if (!v || !v.videoWidth) return;
+    const snap = document.createElement('canvas');
+    snap.width = v.videoWidth;
+    snap.height = v.videoHeight;
+    snap.getContext('2d').drawImage(v, 0, 0, snap.width, snap.height);
+    stopCamera();
+    prefetchGeneration++; prefetchInProgress.clear(); batchFiles = []; batchCache = []; updateBatchBar();
+    loadImageIntoScanner(snap, { filename: 'Camera_' + Date.now() + '.jpg', openAdvPopup: true });
+    toast('✓ Đã tự chụp ngay lần khớp đầu tiên, nắn phẳng & đồng bộ kết quả!');
+  }
+
   async function populateCameraList(activeId = '') {
     if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
     const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
-    const sel = $('cameraSelect'); sel.innerHTML = '';
-    cams.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || `Camera ${i + 1}`; sel.appendChild(o); });
-    if (activeId) sel.value = activeId;
-    sel.style.display = cams.length > 1 ? 'inline-block' : 'none';
+    camDeviceIds = cams.map((c) => c.deviceId);
+    const idx = camDeviceIds.indexOf(activeId);
+    if (idx >= 0) camDeviceIdx = idx;
+
+    const sel = $('advCamSelect');
+    if (sel) {
+      sel.innerHTML = '';
+      cams.forEach((d, i) => {
+        const o = document.createElement('option');
+        o.value = d.deviceId; o.textContent = d.label || `Cam ${i + 1}`;
+        sel.appendChild(o);
+      });
+      if (activeId) sel.value = activeId;
+      sel.style.display = cams.length > 1 ? 'inline-block' : 'none';
+    }
+    if ($('btnAdvCamSwitch')) $('btnAdvCamSwitch').style.display = cams.length > 1 ? 'inline-flex' : 'none';
   }
 
   async function startCamera(deviceId = '') {
     stopCamera();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       alert(location.protocol === 'file:'
-        ? 'Trình duyệt khóa Camera khi mở file cục bộ (file://).\nHãy mở bản Web trên GitHub Pages (https://huynhkhanhnhi.github.io/HKN-ScanTN/) hoặc cài tệp HKN-ScanTN.msi để dùng Camera trực tiếp 100%!'
+        ? 'Trình duyệt khóa Camera khi mở tệp cục bộ (file://).\nHãy mở bản Web HTTPS trên GitHub Pages (https://huynhkhanhnhi.github.io/HKN-ScanTN/) hoặc cài tệp HKN-ScanTN.msi để dùng Camera quét 4 góc!'
         : 'Thiết bị không hỗ trợ Camera.');
       return;
     }
     try {
-      const vc = deviceId ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } } : { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } };
+      const vc = deviceId
+        ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+        : { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } };
       camStream = await navigator.mediaDevices.getUserMedia({ video: vc, audio: false });
-      const v = $('cameraVideo'); v.srcObject = camStream; await v.play();
-      v.style.display = 'block'; $('camGuideOverlay').classList.add('show');
-      $('scanCanvas').style.display = 'none'; $('stagePlaceholder').style.display = 'none';
-      $('btnCaptureCam').style.display = 'inline-flex'; $('btnStopCam').style.display = 'inline-flex';
+      const v = $('advCamVideo');
+      v.srcObject = camStream;
+      await v.play();
+
+      $('advCamModal').classList.add('open');
+      if ($('chkAdvCamAuto')) $('chkAdvCamAuto').checked = state.autoCapture !== false;
+
       const track = camStream.getVideoTracks()[0];
+      camTorchOn = false;
+      const caps = (track && track.getCapabilities) ? track.getCapabilities() : {};
+      if ($('btnAdvCamFlash')) $('btnAdvCamFlash').style.display = caps.torch ? 'inline-flex' : 'none';
       await populateCameraList(track && track.getSettings ? track.getSettings().deviceId : deviceId);
-      toast('Camera đã bật — Đưa phiếu vào khung rồi bấm 📸 Chụp & Chấm');
-    } catch (err) { alert('Không mở được Camera: ' + (err.message || 'Vui lòng cấp quyền Máy ảnh')); }
+      startAdvCameraLoop();
+    } catch (err) {
+      alert('Không mở được Camera: ' + (err.message || 'Vui lòng cấp quyền Máy ảnh'));
+    }
   }
 
   function stopCamera() {
+    clearInterval(camLiveTimer);
+    camLiveTimer = 0;
+    camLiveLockCount = 0;
+    camTorchOn = false;
     if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; }
-    $('cameraVideo').style.display = 'none'; $('camGuideOverlay').classList.remove('show');
-    $('cameraSelect').style.display = 'none'; $('btnCaptureCam').style.display = 'none'; $('btnStopCam').style.display = 'none';
-    if (!hasLoadedImage) $('stagePlaceholder').style.display = 'block';
+    if ($('advCamModal')) $('advCamModal').classList.remove('open');
+    if ($('advCamVideo')) $('advCamVideo').srcObject = null;
   }
 
-  async function loadFileIntoScanner(file) {
+  async function loadFileIntoScanner(item, openPopup = false) {
     stopCamera();
+    if (!item) return;
+    const fname = item.name || '';
+    if (item.isCanvasItem && item.canvas) {
+      loadImageIntoScanner(item.canvas, { filename: fname, openAdvPopup: openPopup });
+      return;
+    }
+    if (window.HKNPdf && window.HKNPdf.isPdfFile(item)) {
+      toast(`Đang chuyển trang PDF "${fname}" sang ảnh chuẩn 250 DPI...`);
+      const { canvas } = await window.HKNPdf.renderPdfFirstPage(item, 1800);
+      loadImageIntoScanner(canvas, { filename: fname, openAdvPopup: openPopup });
+      return;
+    }
     try {
       if (typeof createImageBitmap === 'function') {
-        const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
-        loadImageIntoScanner(bmp);
-        if (bmp.close) bmp.close();
-        return;
+        const bmp = await createImageBitmap(item, { imageOrientation: 'from-image' });
+        if (bmp && bmp.width > 0 && bmp.height > 0) {
+          loadImageIntoScanner(bmp, { filename: fname, openAdvPopup: openPopup });
+          if (bmp.close) bmp.close();
+          return;
+        }
+        if (bmp && bmp.close) bmp.close();
       }
     } catch (_) {}
-    const img = new Image(), url = URL.createObjectURL(file);
-    img.onload = () => { URL.revokeObjectURL(url); loadImageIntoScanner(img); };
-    img.src = url;
+    await new Promise((resolve, reject) => {
+      const img = new Image(), url = URL.createObjectURL(item);
+      img.onload = () => { URL.revokeObjectURL(url); loadImageIntoScanner(img, { filename: fname, openAdvPopup: openPopup }); resolve(); };
+      img.onerror = (e) => { URL.revokeObjectURL(url); reject(e); };
+      img.src = url;
+    });
+  }
+
+  function formatShortFilename(name, maxLen = 44) {
+    const s = String(name || '');
+    if (s.length <= maxLen) return s;
+    return s.slice(0, 24) + '...' + s.slice(-17);
   }
 
   function updateBatchBar() {
     const bar = $('batchBar');
     if (batchFiles.length > 1) {
+      const fullName = batchFiles[batchIndex].name || '';
+      const snap = batchCache[batchIndex];
+      const tag = snap ? (snap.savedToHistory ? ' · ✓ Đã lưu' : ' · ✎ Đã giữ trạng thái') : '';
       bar.classList.add('show');
-      $('batchInfo').textContent = `Chấm hàng loạt: Tờ ${batchIndex + 1} / ${batchFiles.length} (${batchFiles[batchIndex].name})`;
+      const info = $('batchInfo');
+      info.textContent = `Hàng đợi chấm: Tờ ${batchIndex + 1} / ${batchFiles.length} (${formatShortFilename(fullName)})${tag}`;
+      info.title = fullName;
     } else bar.classList.remove('show');
+  }
+
+  async function goToBatchIndex(targetIdx, openPopup = false) {
+    if (targetIdx < 0 || targetIdx >= batchFiles.length) return;
+    // Bảo lưu toàn bộ chỉnh sửa & nắn thẳng của tờ hiện tại trước khi rời đi!
+    saveBatchSnapshot(batchIndex, false);
+    batchIndex = targetIdx;
+    updateBatchBar();
+    // Nếu tờ đích đã từng chấm/chỉnh trước đó -> khôi phục nguyên trạng 100%, không quay lại bước ban đầu!
+    if (restoreBatchSnapshot(batchIndex)) {
+      const wasPrefetch = Boolean(batchCache[batchIndex] && batchCache[batchIndex].prefetched);
+      toast(wasPrefetch
+        ? `⚡ Hiển thị tức thì Tờ ${batchIndex + 1}/${batchFiles.length} (đã đọc trước trong nền)!`
+        : `Đã khôi phục nguyên trạng Tờ ${batchIndex + 1}/${batchFiles.length} (giữ nguyên điểm & ảnh đã nắn thẳng)!`);
+      scheduleBackgroundPrefetch(batchIndex);
+      return;
+    }
+    await loadFileIntoScanner(batchFiles[batchIndex], openPopup);
   }
 
   function initScanEvents() {
@@ -1177,33 +2250,130 @@
     $('btnStartCam').addEventListener('click', () => startCamera());
     $('btnStopCam').addEventListener('click', stopCamera);
     $('cameraSelect').addEventListener('change', () => startCamera($('cameraSelect').value));
-    $('btnCaptureCam').addEventListener('click', () => {
-      const v = $('cameraVideo'); if (!v.videoWidth) return;
-      loadImageIntoScanner(v); stopCamera();
-      toast('Đã chụp và chấm tự động xong!');
+    $('btnCaptureCam').addEventListener('click', captureFromAdvCameraAndGrade);
+
+    // Camera 4 góc toàn màn hình (HKN-ScanTN)
+    $('btnCloseAdvCam').addEventListener('click', stopCamera);
+    $('btnAdvCamSnap').addEventListener('click', captureFromAdvCameraAndGrade);
+    $('chkAdvCamAuto').addEventListener('change', () => { state.autoCapture = $('chkAdvCamAuto').checked; persist(); });
+    $('advCamSelect').addEventListener('change', () => startCamera($('advCamSelect').value));
+    $('btnAdvCamSwitch').addEventListener('click', () => {
+      if (camDeviceIds.length < 2) return;
+      camDeviceIdx = (camDeviceIdx + 1) % camDeviceIds.length;
+      startCamera(camDeviceIds[camDeviceIdx]);
     });
+    $('btnAdvCamFlash').addEventListener('click', async () => {
+      if (!camStream) return;
+      const track = camStream.getVideoTracks()[0];
+      if (!track || !track.applyConstraints) return;
+      try {
+        camTorchOn = !camTorchOn;
+        await track.applyConstraints({ advanced: [{ torch: camTorchOn }] });
+        $('btnAdvCamFlash').textContent = camTorchOn ? '⚡ Đang bật' : '⚡';
+      } catch (_) {}
+    });
+
+    // Màn hình Xem nâng cao (Xanh dương HKN-ScanTN)
+    $('btnOpenAdvResult').addEventListener('click', openAdvResultModal);
+    $('btnAdvResBack').addEventListener('click', closeAdvResultModal);
+    $('btnAdvResClose').addEventListener('click', closeAdvResultModal);
+    $('btnAdvResEdit').addEventListener('click', () => {
+      closeAdvResultModal();
+      $('scanReviewWrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    $('btnAdvResSave').addEventListener('click', async () => {
+      await ensureAiOcrReadyBeforeSave();
+      if (saveCurrentGradedPaper(false)) refreshAdvResultModalContent();
+    });
+    $('btnAdvResSaveAndNext').addEventListener('click', async () => {
+      await ensureAiOcrReadyBeforeSave();
+      if (saveCurrentGradedPaper(false)) {
+        closeAdvResultModal();
+        startCamera();
+      }
+    });
+    $('btnAdvResScanNextTop').addEventListener('click', () => {
+      closeAdvResultModal();
+      startCamera();
+    });
+
+    $('btnAiReadHeader').addEventListener('click', () => runAiHeaderOcr(false));
 
     $('fileSheetInput').addEventListener('change', async (e) => {
-      const files = Array.from(e.target.files || []); e.target.value = '';
-      if (!files.length) return;
-      batchFiles = files; batchIndex = 0; updateBatchBar();
-      await loadFileIntoScanner(batchFiles[0]);
-      toast(files.length > 1 ? `Đã nạp ${files.length} ảnh phiếu vào hàng đợi!` : 'Đã chấm ảnh phiếu xong!');
-    });
-
-    $('btnBatchPrev').addEventListener('click', async () => { if (batchIndex > 0) { batchIndex--; updateBatchBar(); await loadFileIntoScanner(batchFiles[batchIndex]); } });
-    $('btnBatchNext').addEventListener('click', async () => { if (batchIndex < batchFiles.length - 1) { batchIndex++; updateBatchBar(); await loadFileIntoScanner(batchFiles[batchIndex]); } });
-    $('btnBatchSaveNext').addEventListener('click', async () => {
-      if (saveCurrentGradedPaper() && batchIndex < batchFiles.length - 1) {
-        batchIndex++; updateBatchBar(); await loadFileIntoScanner(batchFiles[batchIndex]);
+      const rawFiles = Array.from(e.target.files || []); e.target.value = '';
+      if (!rawFiles.length) return;
+      const queue = [];
+      try {
+        for (const f of rawFiles) {
+          if (window.HKNPdf && window.HKNPdf.isPdfFile(f)) {
+            toast(`Đang đọc tệp PDF "${f.name}"...`);
+            const pages = await window.HKNPdf.extractPdfPagesAsItems(f, {
+              targetMaxDim: 1800,
+              onProgress: (p, tot) => toast(`Đang tách PDF "${f.name}": Trang ${p}/${tot}...`)
+            });
+            queue.push(...pages);
+          } else {
+            queue.push(f);
+          }
+        }
+        if (!queue.length) return;
+        prefetchGeneration++; prefetchInProgress.clear(); batchFiles = queue; batchCache = new Array(queue.length).fill(null); batchIndex = 0; updateBatchBar();
+        await loadFileIntoScanner(batchFiles[0], queue.length === 1);
+        toast(queue.length > 1 ? `Đã nạp ${queue.length} trang phiếu vào hàng đợi!` : 'Đã nạp và hiển thị phiếu thành công!');
+      } catch (err) {
+        alert('Lỗi đọc tệp phiếu: ' + (err.message || err));
       }
     });
 
-    // Chấm thử phiếu mẫu ngay trên nền thật của chính mẫu phiếu PDF đã chọn!
+    $('btnBatchPrev').addEventListener('click', async () => { if (batchIndex > 0) await goToBatchIndex(batchIndex - 1, false); });
+    $('btnBatchNext').addEventListener('click', async () => { if (batchIndex < batchFiles.length - 1) await goToBatchIndex(batchIndex + 1, false); });
+    $('btnBatchSaveNext').addEventListener('click', async () => {
+      await ensureAiOcrReadyBeforeSave();
+      if (saveCurrentGradedPaper(false) && batchIndex < batchFiles.length - 1) {
+        await goToBatchIndex(batchIndex + 1, false);
+      }
+    });
+
+    if ($('btnBatchAutoAll')) {
+      $('btnBatchAutoAll').addEventListener('click', async () => {
+        if (!batchFiles.length) return;
+        const ex = getActiveExam();
+        if (!ex || !ex.keys.length) { toast('Hãy nạp đáp án trước khi chấm tự động!'); return; }
+        const remain = batchFiles.length - batchIndex;
+        if (!confirm(`Tự động quét, tự căn X/Y, chạy AI đọc tên và lưu toàn bộ ${remain} tờ còn lại?`)) return;
+        let okCnt = 0, skipped = 0;
+        for (let i = batchIndex; i < batchFiles.length; i++) {
+          batchIndex = i;
+          updateBatchBar();
+          if (!restoreBatchSnapshot(i)) {
+            await loadFileIntoScanner(batchFiles[i], false);
+          }
+          await ensureAiOcrReadyBeforeSave(7000);
+          if (state.autoAiOcr !== false && (!$('scanStudentName').value.trim() || !$('scanStudentId').value.trim())) {
+            await runAiHeaderOcr(true, currentScanToken);
+          }
+          if (!$('btnSaveResult').disabled && saveCurrentGradedPaper(true)) okCnt++;
+          else skipped++;
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        toast(`Hoàn tất chấm hàng loạt: đã lưu ${okCnt} bài${skipped ? `, bỏ qua ${skipped} bài thiếu mã đề` : ''}!`);
+      });
+    }
+
+    if ($('btnToggleFlatView')) {
+      $('btnToggleFlatView').addEventListener('click', () => {
+        if (!hasLoadedImage) return;
+        scanViewMode = scanViewMode === 'flat' ? 'orig' : 'flat';
+        recomputeAndRenderGrade($('btnSaveResult').disabled);
+        if (batchFiles.length) saveBatchSnapshot(batchIndex, false);
+        toast(scanViewMode === 'flat' ? 'Đã chuyển sang ảnh nắn phẳng chuẩn 4 góc' : 'Đang xem ảnh gốc — Bạn có thể kéo 4 chấm xanh nếu cần tinh chỉnh');
+      });
+    }
+
     $('btnDemoSheet').addEventListener('click', () => {
       stopCamera();
       const ex = getActiveExam();
-      if (!ex || !ex.keys.length) { toast('Hãy thêm ít nhất 1 mã đề trước!'); return; }
+      if (!ex || !ex.keys.length) { toast('Hãy thêm ít nhất 1 mã đề đáp án ở thẻ "Đáp án & Mã đề" trước!'); return; }
       const tpl = window.HKNTemplates.getTemplateById(state, ex.templateId);
       const key = findKeyByCode(ex, $('scanExamCode').value) || ex.keys[0];
       const cl = getClassById(ex.classId) || state.classes[0];
@@ -1211,23 +2381,32 @@
       const student = stuList[ex.results.length % stuList.length];
 
       const bg = new Image();
+      const srcUrl = resolveImgSrc(tpl.previewImg);
+      // Không bật crossOrigin trên file:// để tránh lỗi không tải được ảnh cục bộ
+      if (/^https?:/i.test(srcUrl) && location.protocol.startsWith('http') && !srcUrl.startsWith(location.origin)) {
+        bg.crossOrigin = 'anonymous';
+      }
       bg.onload = () => {
         const demoCanvas = window.HKNOMR.renderDemoFilledOnTemplate(bg, tpl, ex, key, student);
-        batchFiles = []; updateBatchBar();
-        loadImageIntoScanner(demoCanvas);
-        toast(`Đã chấm thử trên mẫu ${tpl.name}: SBD ${student.id}, Mã đề ${key.code} (Câu 3 kiểm chứng ưu tiên ô đậm, Câu 5 bỏ trống)!`);
+        prefetchGeneration++; prefetchInProgress.clear(); batchFiles = []; batchCache = []; updateBatchBar();
+        loadImageIntoScanner(demoCanvas, { filename: `${student.id}_${student.name}.jpg`, openAdvPopup: true });
+        toast(`Đã chấm thử trên mẫu ${tpl.name}: SBD ${student.id}, Mã đề ${key.code}!`);
       };
-      bg.onerror = () => toast('Không tải được ảnh nền mẫu phiếu. Hãy mở đúng thư mục HKN-ScanTN có thư mục templates/.');
-      bg.src = tpl.previewImg;
+      attachImgFallback(bg, tpl.previewImg);
+      bg.src = srcUrl;
     });
 
-    $('btnRegrade').addEventListener('click', () => { runOMRGrading(false); toast('Đã quét lại từ 4 góc!'); });
+    $('btnRegrade').addEventListener('click', () => { runOMRGrading(false, false); toast('Đã nắn phẳng, tự căn X/Y và quét lại!'); });
     $('btnResetCorners').addEventListener('click', () => {
       if (!hasLoadedImage) return;
       const ex = getActiveExam(), tpl = window.HKNTemplates.getTemplateById(state, ex ? ex.templateId : 'tpl_bgd4');
-      const id = sourceCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
-      const det = window.HKNOMR.detectCornerMarkers(id, sourceCanvas.width, sourceCanvas.height, tpl);
-      corners = det.corners; cornerMethod = det.method; runOMRGrading(true);
+      try {
+        const id = sourceCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
+        const det = window.HKNOMR.detectCornerMarkers(id, sourceCanvas.width, sourceCanvas.height, tpl);
+        corners = det.corners; cornerMethod = det.method;
+        scanViewMode = (det.method === '4-corners' || det.method === '3-corners-flex') ? 'flat' : 'orig';
+      } catch (_) {}
+      runOMRGrading(true, false);
     });
     $('btnRotateImg').addEventListener('click', rotateSourceImage90);
 
@@ -1245,10 +2424,64 @@
       }
     });
     $('scanStudentId').addEventListener('input', () => {
-      const st = lookupStudentInExam(getActiveExam(), $('scanStudentId').value);
-      if (st) $('scanStudentName').value = st.name;
+      const ex = getActiveExam();
+      const raw = $('scanStudentId').value.trim();
+      let st = lookupStudentInExam(ex, raw);
+      // Hỗ trợ gõ 4 số đuôi SBD (VD: 1024 -> tự khớp 25TQTUDHOA1024 & tên học viên!)
+      if (!st && window.HKNAiOcr && raw.length >= 3) {
+        const hit = window.HKNAiOcr.matchRosterBest(state, ex ? ex.classId : '', { studentId: raw });
+        if (hit) st = hit;
+      }
+      if (st) {
+        $('scanStudentName').value = st.name;
+        const cl = state.classes.find((c) => c.students.some((x) => x.id === st.id));
+        if (cl && $('scanStudentClass')) $('scanStudentClass').value = cl.name;
+      }
+      if (batchFiles.length) saveBatchSnapshot(batchIndex, false, true);
+      if ($('advResultModal').classList.contains('open')) refreshAdvResultModalContent();
     });
-    $('btnSaveResult').addEventListener('click', saveCurrentGradedPaper);
+    $('scanStudentName').addEventListener('input', () => {
+      const ex = getActiveExam();
+      const rawName = $('scanStudentName').value.trim();
+      if (rawName.length >= 2 && window.HKNAiOcr && window.HKNAiOcr.matchStudentByName) {
+        const hit = window.HKNAiOcr.matchStudentByName(state, ex ? ex.classId : '', rawName);
+        if (hit && hit.confidence >= 0.90) {
+          if (!$('scanStudentId').value.trim() || window.HKNAiOcr.removeDiacritics(rawName) === window.HKNAiOcr.removeDiacritics(hit.name)) {
+            $('scanStudentId').value = hit.id;
+            if ($('scanStudentClass') && !$('scanStudentClass').value.trim()) $('scanStudentClass').value = hit.className;
+            if ($('headerOcrBadge')) {
+              $('headerOcrBadge').textContent = `✓ Tự khớp Mã SV từ DS lớp: ${hit.name} (${hit.id})`;
+              $('headerOcrBadge').className = 'header-ocr-badge ok';
+            }
+          }
+        }
+      }
+      if (batchFiles.length) saveBatchSnapshot(batchIndex, false, true);
+      if ($('advResultModal').classList.contains('open')) refreshAdvResultModalContent();
+    });
+    if ($('headerOcrBadge')) {
+      $('headerOcrBadge').style.cursor = 'pointer';
+      $('headerOcrBadge').addEventListener('click', () => {
+        if (!state.geminiApiKey) {
+          navigateTo('vSettings');
+          setTimeout(() => { if ($('geminiApiKeyInput')) $('geminiApiKeyInput').focus(); }, 180);
+        }
+      });
+    }
+    if ($('scanHeaderStripImg')) {
+      $('scanHeaderStripImg').addEventListener('click', () => {
+        const src = $('scanHeaderStripImg').src;
+        if (!src) return;
+        $('infoModalTitle').textContent = '🔍 Phóng to phần đầu phiếu gốc (Họ tên · Mã SV · Lớp)';
+        $('infoModalBody').innerHTML = `<div style="text-align:center"><img src="${src}" style="max-width:100%;border-radius:10px;border:1px solid var(--border)"></div>`;
+        $('infoModal').classList.add('open');
+      });
+    }
+    if ($('scanStudentClass')) $('scanStudentClass').addEventListener('input', () => { if (batchFiles.length) saveBatchSnapshot(batchIndex, false); });
+    $('btnSaveResult').addEventListener('click', async () => {
+      await ensureAiOcrReadyBeforeSave();
+      saveCurrentGradedPaper(false);
+    });
   }
 
   // ==========================================
@@ -1262,7 +2495,7 @@
 
     tbody.innerHTML = '';
     if (!filtered.length) {
-      tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:24px">Chưa có bài chấm nào được lưu vào lịch sử.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:24px">Chưa có bài chấm nào được lưu vào lịch sử.</td></tr>';
       return;
     }
     filtered.forEach((r, idx) => {
@@ -1272,6 +2505,7 @@
         <td>${idx + 1}</td>
         <td><strong>${escHtml(r.studentId)}</strong></td>
         <td>${escHtml(r.studentName)}</td>
+        <td>${escHtml(r.className || '')}</td>
         <td><span class="tab-count">${escHtml(r.examCode)}</span></td>
         <td>${r.p1Score ?? 0}</td>
         <td>${r.p2Score ?? 0}</td>
@@ -1344,28 +2578,34 @@
     const all = window.HKNTemplates.getAllTemplates(state);
 
     all.forEach((tpl) => {
+      const imgUrl = resolveImgSrc(tpl.previewImg);
+      const pdfUrl = resolveImgSrc(tpl.pdfFile);
       const card = document.createElement('div');
       card.className = 'tpl-card';
       card.innerHTML = `
-        <img src="${tpl.previewImg}" alt="${escHtml(tpl.name)}">
+        <img src="${imgUrl}" alt="${escHtml(tpl.name)}" loading="eager" decoding="async">
         <div class="tpl-card-body">
           <div style="font-weight:800;font-size:0.95rem;color:var(--primary-dark)">${escHtml(tpl.name)} ${tpl.builtin ? '' : '<span class="tab-count">Tự tải</span>'}</div>
           <div style="font-size:0.78rem;color:var(--text-muted);flex:1">${escHtml(tpl.description)}</div>
           <div class="btn-group" style="margin-top:6px">
             <button class="btn btn-primary btn-sm" data-print>🖨 In A4</button>
-            ${tpl.pdfFile ? `<a class="btn btn-success btn-sm" href="${encodeURI(tpl.pdfFile)}" download="${escHtml(tpl.name)}.pdf">⬇ Tải PDF</a>` : ''}
+            ${pdfUrl ? `<a class="btn btn-success btn-sm" href="${pdfUrl}" download="${escHtml(tpl.name)}.pdf">⬇ Tải PDF</a>` : ''}
             ${!tpl.builtin ? `<button class="btn btn-danger btn-sm" data-del>🗑 Xóa</button>` : ''}
           </div>
         </div>
       `;
-      card.querySelector('img').addEventListener('click', () => {
+      const imgEl = card.querySelector('img');
+      attachImgFallback(imgEl, tpl.previewImg);
+
+      imgEl.addEventListener('click', () => {
         $('infoModalTitle').textContent = `Xem mẫu: ${tpl.name}`;
-        $('infoModalBody').innerHTML = `<div style="text-align:center"><img src="${tpl.previewImg}" style="max-width:100%;border-radius:10px;border:1px solid var(--border)"><p style="margin-top:8px;font-size:0.84rem">${escHtml(tpl.description)}</p></div>`;
+        $('infoModalBody').innerHTML = `<div style="text-align:center"><img id="modalPreviewTplImg" src="${imgEl.currentSrc || imgUrl}" style="max-width:100%;border-radius:10px;border:1px solid var(--border)"><p style="margin-top:8px;font-size:0.84rem">${escHtml(tpl.description)}</p></div>`;
+        attachImgFallback($('modalPreviewTplImg'), tpl.previewImg);
         $('infoModal').classList.add('open');
       });
       card.querySelector('[data-print]').addEventListener('click', () => {
         const pa = $('printArea');
-        pa.innerHTML = `<img src="${tpl.previewImg}" alt="${escHtml(tpl.name)}">`;
+        pa.innerHTML = `<img src="${imgEl.currentSrc || imgUrl}" alt="${escHtml(tpl.name)}">`;
         pa.style.display = 'flex';
         setTimeout(() => { window.print(); pa.style.display = 'none'; }, 150);
       });
@@ -1385,17 +2625,48 @@
   function buildCalibPreviewDef() {
     const cw = $('calibCanvas').width || 800, ch = $('calibCanvas').height || 1100;
     const relCorners = calibCorners ? calibCorners.map((p) => ({ x: p.x / cw, y: p.y / ch })) : [{ x: 0.05, y: 0.05 }, { x: 0.95, y: 0.05 }, { x: 0.95, y: 0.95 }, { x: 0.05, y: 0.95 }];
-    return window.HKNTemplates.buildCustomTemplateDef({
+    const extra = calibAiAutoResult ? {
+      detectedP1Blocks: calibAiAutoResult.detectedP1Blocks,
+      detectedSbdCols: calibAiAutoResult.detectedSbdCols,
+      detectedCodeCols: calibAiAutoResult.detectedCodeCols,
+      detectedHeaderRows: calibAiAutoResult.detectedHeaderRows,
+      hasSbdGrid: calibAiAutoResult.hasSbdGrid,
+      bubbleR: calibAiAutoResult.bubbleR,
+      aiAutoCalibrated: true
+    } : {};
+    return window.HKNTemplates.buildCustomTemplateDef(Object.assign({
       name: $('custTplName').value.trim() || 'Mẫu phiếu tự tải',
       previewDataUrl: calibDataUrl,
       maxP1: Number($('custP1Count').value) || 40,
-      p1BlockCount: Number($('custP1Blocks').value) || 2,
-      sbdDigits: Number($('custSbdDigits').value) || 6,
+      p1BlockCount: Number($('custP1Blocks').value) || 4,
+      sbdDigits: Number($('custSbdDigits').value) || 0,
       defaultRelCorners: relCorners,
       p1Box: { x0: Number($('custP1X0').value), x1: Number($('custP1X1').value), y0: Number($('custP1Y0').value), y1: Number($('custP1Y1').value) },
       sbdBox: { x0: Number($('custSbdX0').value), x1: Number($('custSbdX1').value), y0: Number($('custHdrY0').value), y1: Number($('custHdrY1').value) },
       codeBox: { x0: Number($('custCodeX0').value), x1: Number($('custCodeX1').value), y0: Number($('custHdrY0').value), y1: Number($('custHdrY1').value) }
-    });
+    }, extra));
+  }
+
+  function runAiAutoCalibOnEditor() {
+    if (!calibImg || !calibCorners) return false;
+    const auto = window.HKNOMR.autoCalibrateUploadedTemplate(calibImg, calibCorners);
+    if (!auto) return false;
+    calibAiAutoResult = auto;
+    $('custP1Count').value = auto.maxP1;
+    $('custP1Blocks').value = [1, 2, 4].includes(auto.p1BlockCount) ? String(auto.p1BlockCount) : '4';
+    $('custSbdDigits').value = auto.sbdDigits;
+    $('custP1X0').value = auto.p1Box.x0;
+    $('custP1X1').value = auto.p1Box.x1;
+    $('custP1Y0').value = auto.p1Box.y0;
+    $('custP1Y1').value = auto.p1Box.y1;
+    $('custSbdX0').value = auto.sbdBox.x0;
+    $('custSbdX1').value = auto.sbdBox.x1;
+    $('custCodeX0').value = auto.codeBox.x0;
+    $('custCodeX1').value = auto.codeBox.x1;
+    $('custHdrY0').value = auto.codeBox.y0;
+    $('custHdrY1').value = auto.codeBox.y1;
+    redrawCalibCanvas();
+    return true;
   }
 
   function redrawCalibCanvas() {
@@ -1416,7 +2687,6 @@
     for (let i = 1; i < 4; i++) ctx.lineTo(calibCorners[i].x, calibCorners[i].y);
     ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
 
-    // Vẽ ô SBD (xanh dương) & Mã đề (cam)
     ctx.lineWidth = 1.6;
     ctx.strokeStyle = '#1a73e8';
     tpl.sbdCols.forEach((u) => tpl.headerRows.forEach((v) => {
@@ -1429,7 +2699,6 @@
       ctx.beginPath(); ctx.arc(pt.x, pt.y, sr, 0, Math.PI * 2); ctx.stroke();
     }));
 
-    // Vẽ ô Phần I (xanh lá)
     ctx.strokeStyle = '#1db964'; ctx.lineWidth = 2;
     window.HKNTemplates.getPart1QuestionCoords(tpl, tpl.maxP1).forEach((q) => {
       q.bubbles.forEach((b) => {
@@ -1438,8 +2707,7 @@
       });
     });
 
-    // 4 tay nắm góc
-    const hr = Math.max(11, c.width * 0.017);
+    const hr = Math.max(12, c.width * 0.018);
     calibCorners.forEach((pt, idx) => {
       ctx.beginPath(); ctx.arc(pt.x, pt.y, hr, 0, Math.PI * 2);
       ctx.fillStyle = '#1a73e8'; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff'; ctx.stroke();
@@ -1449,50 +2717,105 @@
     ctx.restore();
   }
 
+  function openCalibEditorFromImageSource(imgSource, filename) {
+    const rawW = imgSource.naturalWidth || imgSource.width;
+    const rawH = imgSource.naturalHeight || imgSource.height;
+    const maxW = 920, sc = Math.min(1, maxW / rawW);
+    const cw = Math.round(rawW * sc), ch = Math.round(rawH * sc);
+    const tmp = document.createElement('canvas'); tmp.width = cw; tmp.height = ch;
+    const tctx = tmp.getContext('2d', { willReadFrequently: true });
+    tctx.fillStyle = '#ffffff'; tctx.fillRect(0, 0, cw, ch);
+    tctx.drawImage(imgSource, 0, 0, cw, ch);
+    calibDataUrl = tmp.toDataURL('image/jpeg', 0.82);
+    calibImg = tmp;
+    $('calibCanvas').width = cw; $('calibCanvas').height = ch;
+
+    const id = tctx.getImageData(0, 0, cw, ch);
+    const det = window.HKNOMR.detectCornerMarkers(id, cw, ch, null);
+    calibCorners = det.corners;
+    calibAiAutoResult = null;
+    $('custTplName').value = String(filename || 'Mau_Phieu').replace(/\.[^.]+$/, '');
+    $('customTplEditorCard').style.display = 'block';
+    const aiOk = runAiAutoCalibOnEditor();
+    if (!aiOk) redrawCalibCanvas();
+    $('customTplEditorCard').scrollIntoView({ behavior: 'smooth' });
+    toast(aiOk
+      ? '🧠 AI đã tự khóa 4 góc & tự động căn chỉnh toàn bộ tọa độ X/Y khớp ô tròn — Bấm Lưu để dùng ngay!'
+      : 'Đã nạp mẫu phiếu — Kéo 4 chấm xanh rồi bấm "🧠 AI Tự dò ô tròn & Căn X/Y"!');
+  }
+
   function initCustomTemplateEvents() {
-    $('fileCustomTplInput').addEventListener('change', (e) => {
+    $('fileCustomTplInput').addEventListener('change', async (e) => {
       const file = e.target.files[0]; e.target.value = '';
       if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        const img = new Image();
-        img.onload = () => {
-          const maxW = 860, sc = Math.min(1, maxW / img.width);
-          const cw = Math.round(img.width * sc), ch = Math.round(img.height * sc);
-          const tmp = document.createElement('canvas'); tmp.width = cw; tmp.height = ch;
-          tmp.getContext('2d').drawImage(img, 0, 0, cw, ch);
-          calibDataUrl = tmp.toDataURL('image/jpeg', 0.80);
-          calibImg = tmp;
-          $('calibCanvas').width = cw; $('calibCanvas').height = ch;
-
-          const id = tmp.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cw, ch);
-          const det = window.HKNOMR.detectCornerMarkers(id, cw, ch, null);
-          calibCorners = det.corners;
-          $('custTplName').value = file.name.replace(/\.[^.]+$/, '');
-          $('customTplEditorCard').style.display = 'block';
-          redrawCalibCanvas();
-          $('customTplEditorCard').scrollIntoView({ behavior: 'smooth' });
-          toast('Đã nạp mẫu phiếu từ máy tính — Hãy căn chỉnh 4 góc và các thông số khớp vòng tròn xanh rồi bấm Lưu!');
+      try {
+        if (window.HKNPdf && window.HKNPdf.isPdfFile(file)) {
+          toast(`Đang chuyển mẫu phiếu PDF "${file.name}" sang khung quét chuẩn...`);
+          const { canvas } = await window.HKNPdf.renderPdfFirstPage(file, 1600);
+          openCalibEditorFromImageSource(canvas, file.name);
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => openCalibEditorFromImageSource(img, file.name);
+          img.onerror = () => alert('Không đọc được tệp ảnh này!');
+          img.src = ev.target.result;
         };
-        img.src = ev.target.result;
-      };
-      reader.readAsDataURL(file);
+        reader.readAsDataURL(file);
+      } catch (err) {
+        alert('Lỗi nạp mẫu phiếu: ' + (err.message || err));
+      }
     });
 
+    if ($('btnCalibAutoCorners')) {
+      $('btnCalibAutoCorners').addEventListener('click', () => {
+        if (!calibImg) return;
+        const id = calibImg.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, calibImg.width, calibImg.height);
+        const det = window.HKNOMR.detectCornerMarkers(id, calibImg.width, calibImg.height, null);
+        calibCorners = det.corners;
+        redrawCalibCanvas();
+        toast(det.method === '4-corners' ? 'Đã dò lại chuẩn 4 góc đen!' : 'Đã đặt lại khung góc — bạn có thể kéo chỉnh tay thêm.');
+      });
+    }
+
+    if ($('btnCalibAiAutoGrid')) {
+      $('btnCalibAiAutoGrid').addEventListener('click', () => {
+        const ok = runAiAutoCalibOnEditor();
+        toast(ok ? '🧠 AI đã tự căn chỉnh chính xác tọa độ X/Y trên phiếu!' : 'Không dò được đủ lưới ô tròn — hãy kiểm tra 4 góc xanh đã đặt đúng chưa.');
+      });
+    }
     ['custTplName', 'custP1Count', 'custP1Blocks', 'custSbdDigits', 'custP1X0', 'custP1X1', 'custP1Y0', 'custP1Y1', 'custSbdX0', 'custSbdX1', 'custHdrY0', 'custHdrY1', 'custCodeX0', 'custCodeX1'].forEach((id) => {
-      $(id).addEventListener('input', redrawCalibCanvas);
-      $(id).addEventListener('change', redrawCalibCanvas);
+      const handler = () => { if (id !== 'custTplName') calibAiAutoResult = null; redrawCalibCanvas(); };
+      $(id).addEventListener('input', handler);
+      $(id).addEventListener('change', handler);
     });
 
+    // Hỗ trợ kéo 4 góc bằng cả chuột & cảm ứng ngón tay trên điện thoại
     const cc = $('calibCanvas');
     const getPos = (ev) => {
       const r = cc.getBoundingClientRect();
       const cx = ev.touches ? ev.touches[0].clientX : ev.clientX, cy = ev.touches ? ev.touches[0].clientY : ev.clientY;
       return { x: ((cx - r.left) / r.width) * cc.width, y: ((cy - r.top) / r.height) * cc.height };
     };
-    cc.addEventListener('mousedown', (ev) => { if (!calibCorners) return; const p = getPos(ev); calibDragIdx = calibCorners.findIndex((c) => Math.hypot(c.x - p.x, c.y - p.y) < 30); });
-    window.addEventListener('mousemove', (ev) => { if (calibDragIdx < 0) return; const p = getPos(ev); calibCorners[calibDragIdx] = { x: Math.max(0, Math.min(cc.width, p.x)), y: Math.max(0, Math.min(cc.height, p.y)) }; redrawCalibCanvas(); });
-    window.addEventListener('mouseup', () => { calibDragIdx = -1; });
+    const onCalibDown = (ev) => {
+      if (!calibCorners) return;
+      const p = getPos(ev);
+      const hitR = Math.max(30, cc.width * 0.045);
+      calibDragIdx = calibCorners.findIndex((c) => Math.hypot(c.x - p.x, c.y - p.y) < hitR);
+      if (calibDragIdx >= 0) ev.preventDefault();
+    };
+    const onCalibMove = (ev) => {
+      if (calibDragIdx < 0) return;
+      ev.preventDefault();
+      const p = getPos(ev);
+      calibCorners[calibDragIdx] = { x: Math.max(0, Math.min(cc.width, p.x)), y: Math.max(0, Math.min(cc.height, p.y)) };
+      redrawCalibCanvas();
+    };
+    const onCalibUp = () => { calibDragIdx = -1; };
+
+    cc.addEventListener('mousedown', onCalibDown); window.addEventListener('mousemove', onCalibMove); window.addEventListener('mouseup', onCalibUp);
+    cc.addEventListener('touchstart', onCalibDown, { passive: false }); window.addEventListener('touchmove', onCalibMove, { passive: false }); window.addEventListener('touchend', onCalibUp);
 
     $('btnSaveCustomTpl').addEventListener('click', () => {
       const def = buildCalibPreviewDef();
@@ -1500,7 +2823,7 @@
       persist();
       $('customTplEditorCard').style.display = 'none';
       renderTemplatesView();
-      toast(`Đã lưu mẫu phiếu "${def.name}" — Bạn có thể chọn ngay mẫu này trong mục Kiểm tra → Tạo bài mới!`);
+      toast(`Đã lưu bền vững mẫu phiếu "${def.name}" — Chọn ngay trong mục Kiểm tra → Tạo bài mới!`);
     });
     $('btnCancelCustomTpl').addEventListener('click', () => { $('customTplEditorCard').style.display = 'none'; });
   }
@@ -1572,13 +2895,49 @@
     const qrBlock = state.donateQrDataUrl
       ? `<img src="${state.donateQrDataUrl}" style="max-width:260px;border-radius:12px;border:1px solid var(--border);margin:10px auto;display:block">`
       : `<div class="alert alert-info" style="text-align:left">Vào mục <b>⚙️ Cài đặt → ☕ Gắn ảnh QR cá nhân</b> để gắn ảnh mã QR ngân hàng / MoMo của bạn ngay tại đây!</div>`;
-    $('infoModalBody').innerHTML = `<div style="text-align:center"><img src="icon.png" style="width:72px;height:72px;border-radius:16px;margin-bottom:8px"><h3>HKN-ScanTN v${window.HKN_CONFIG.version}</h3><p style="color:var(--text-muted);font-size:0.88rem;margin:6px 0 12px">Phần mềm Quét &amp; Chấm thi Trắc nghiệm<br>Tác giả: <b>Huỳnh Khánh Nhi</b></p>${qrBlock}<p style="font-size:0.84rem;margin-top:10px"><a href="${window.HKN_CONFIG.repoUrl}" target="_blank" rel="noopener">github.com/huynhkhanhnhi/HKN-ScanTN</a></p></div>`;
+    $('infoModalBody').innerHTML = `<div style="text-align:center"><img src="./icon.png" style="width:72px;height:72px;border-radius:16px;margin-bottom:8px"><h3>HKN-ScanTN v${window.HKN_CONFIG.version}</h3><p style="color:var(--text-muted);font-size:0.88rem;margin:6px 0 12px">Phần mềm Quét &amp; Chấm thi Trắc nghiệm<br>Tác giả: <b>Huỳnh Khánh Nhi</b></p>${qrBlock}<p style="font-size:0.84rem;margin-top:10px"><a href="${window.HKN_CONFIG.repoUrl}" target="_blank" rel="noopener">github.com/huynhkhanhnhi/HKN-ScanTN</a></p></div>`;
     $('infoModal').classList.add('open');
   }
 
+  function maskGeminiKey(k) {
+    const s = String(k || '').trim();
+    if (s.length <= 10) return s;
+    return s.slice(0, 6) + '••••••' + s.slice(-4);
+  }
+
+  function updateGeminiKeyStatusIdle() {
+    const el = $('geminiKeyTestStatus');
+    if (!el) return;
+    const k = String(state.geminiApiKey || '').trim();
+    el.className = 'key-test-status';
+    el.textContent = k
+      ? `🔑 Đã lưu mã Key (${maskGeminiKey(k)}) — Bấm "🔍 Kiểm tra Key" để xác nhận kết nối.`
+      : 'Chưa gắn Key — Đang chạy chế độ OCR cục bộ miễn phí.';
+  }
+
+  function updateComputePoolBadge() {
+    const el = $('computePoolStatus');
+    if (!el || !window.HKNWorkerPool) return;
+    const info = window.HKNWorkerPool.getInfo();
+    const devTxt = info.isMobile ? 'Di động' : 'Máy tính';
+    const baseTxt = `⚡ Xử lý song song (${devTxt}): ${info.workerCount} luồng CPU · Hàng đợi AI ${info.maxAiConcurrency} luồng`;
+    el.textContent = baseTxt;
+    window.HKNWorkerPool.requestPersistentStorageAndEstimate().then((st) => {
+      if (!st) return;
+      const quotaTxt = st.quotaMB ? ` · Bộ nhớ đệm: ${st.usageMB}MB / ${st.quotaMB}MB` : '';
+      el.textContent = baseTxt + quotaTxt + (st.persisted ? ' (Bền vững ✓)' : '');
+    }).catch(() => {});
+  }
+
   function syncSettingsInputs() {
+    updateComputePoolBadge();
     $('omrThreshold').value = state.threshold;
     $('omrThresholdVal').textContent = state.threshold.toFixed(2);
+    if ($('chkAiTeacherMode')) $('chkAiTeacherMode').checked = state.aiTeacherMode !== false;
+    if ($('chkAutoAiOcr')) $('chkAutoAiOcr').checked = state.autoAiOcr !== false;
+    if ($('chkAdvResultPopup')) $('chkAdvResultPopup').checked = state.advResultPopup !== false;
+    if ($('geminiApiKeyInput')) $('geminiApiKeyInput').value = state.geminiApiKey || '';
+    updateGeminiKeyStatusIdle();
   }
 
   function initOtherEvents() {
@@ -1586,9 +2945,18 @@
       const ex = getActiveExam(); if (!ex) return;
       ex.templateId = $('detailExamTemplateSelect').value;
       persist(); renderExamDetail();
-      if (hasLoadedImage) runOMRGrading(true);
+      if (hasLoadedImage) runOMRGrading(true, false);
       toast('Đã đổi loại phiếu cho bài kiểm tra!');
     });
+    if ($('detailExamSheetModeSelect')) {
+      $('detailExamSheetModeSelect').addEventListener('change', () => {
+        const ex = getActiveExam(); if (!ex) return;
+        ex.sheetMode = $('detailExamSheetModeSelect').value === 'cut' ? 'cut' : 'full';
+        persist(); renderExamDetail();
+        if (hasLoadedImage) runOMRGrading(false, false);
+        toast(ex.sheetMode === 'cut' ? 'Đã chuyển sang chế độ Phiếu cắt phách!' : 'Đã chuyển sang chế độ Phiếu đầy đủ (Mặc định)!');
+      });
+    }
     $('detailExamClassSelect').addEventListener('change', () => {
       const ex = getActiveExam(); if (!ex) return;
       ex.classId = $('detailExamClassSelect').value;
@@ -1608,31 +2976,81 @@
       ex.results = []; persist(); renderResultsTable();
     });
 
-    // Classes
-    $('btnNewClass').addEventListener('click', () => { const c = { id: 'cls_' + Date.now(), name: `Lớp mới ${state.classes.length + 1}`, students: [] }; state.classes.push(c); activeClassId = c.id; persist(); renderClassesView(); });
-    $('btnSaveClassName').addEventListener('click', () => { const cl = getActiveClass(); if (!cl) return; cl.name = $('classNameInput').value.trim() || cl.name; persist(); renderClassesView(); toast('Đã lưu tên lớp'); });
-    $('btnSaveClassStudents').addEventListener('click', () => {
+    // Classes (Lưu song song IndexedDB + localStorage để điện thoại lưu vĩnh viễn 100%)
+    const setClassSavedBadge = (msg) => {
+      const el = $('classSaveStatus');
+      if (el) el.textContent = msg;
+    };
+    const syncClassSelectors = () => {
+        if ($('newExamClass')) populateClassSelect($('newExamClass'), $('newExamClass').value);
+      if ($('detailExamClassSelect')) {
+        const ex = getActiveExam();
+        populateClassSelect($('detailExamClassSelect'), ex ? ex.classId : '');
+      }
+    };
+    $('btnNewClass').addEventListener('click', async () => {
+      const c = { id: 'cls_' + Date.now(), name: `Lớp mới ${state.classes.length + 1}`, students: [] };
+      state.classes.push(c); activeClassId = c.id;
+      await persist(); renderClassesView(); syncClassSelectors();
+      setClassSavedBadge(`✓ Đã tạo "${c.name}" (${new Date().toLocaleTimeString('vi-VN')})`);
+      toast(`Đã thêm ${c.name}`);
+    });
+    $('btnSaveClassName').addEventListener('click', async () => {
       const cl = getActiveClass(); if (!cl) return;
-      const list = [];
-      $('classBulkStudents').value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).forEach((line) => {
-        const p = line.split(/[\t,;]+/).map((x) => x.trim());
-        if (p.length >= 2) list.push({ id: p[0], name: p.slice(1).join(' ') });
+      cl.name = $('classNameInput').value.trim() || cl.name;
+      await persist(); renderClassesView(); syncClassSelectors();
+      setClassSavedBadge(`✓ Đã lưu tên lớp (${new Date().toLocaleTimeString('vi-VN')})`);
+      toast(`Đã lưu tên lớp "${cl.name}"!`);
+    });
+    if ($('btnQuickAddStudent')) {
+      $('btnQuickAddStudent').addEventListener('click', async () => {
+        const cl = getActiveClass(); if (!cl) return;
+        const sid = $('quickStuId').value.trim();
+        const sname = $('quickStuName').value.trim();
+        if (!sid || !sname) { toast('Nhập đủ SBD và Họ tên học sinh!'); return; }
+        const idx = cl.students.findIndex((s) => String(s.id).trim().toLowerCase() === sid.toLowerCase());
+        if (idx >= 0) cl.students[idx] = { id: sid, name: sname };
+        else cl.students.push({ id: sid, name: sname });
+        $('quickStuId').value = ''; $('quickStuName').value = '';
+        await persist(); renderClassesView(); syncClassSelectors();
+        setClassSavedBadge(`✓ Đã lưu ${cl.students.length} HV (${new Date().toLocaleTimeString('vi-VN')})`);
+        toast(`Đã thêm ${sname} (${sid}) vào ${cl.name}!`);
       });
-      cl.students = list; persist(); renderClassesView(); toast(`Đã lưu ${list.length} học sinh!`);
+    }
+    $('btnSaveClassStudents').addEventListener('click', async () => {
+      const cl = getActiveClass(); if (!cl) return;
+      const newName = $('classNameInput').value.trim();
+      if (newName) cl.name = newName;
+      const list = window.HKNImporters.parseStudentsText($('classBulkStudents').value);
+      cl.students = list;
+      await persist(); renderClassesView(); syncClassSelectors();
+      setClassSavedBadge(`✓ Đã lưu ${list.length} HV lúc ${new Date().toLocaleTimeString('vi-VN')}`);
+      toast(`Đã lưu bền vững ${list.length} học sinh cho lớp "${cl.name}"!`);
     });
     $('fileClassExcelInput').addEventListener('change', async (e) => {
       const f = e.target.files[0]; e.target.value = ''; if (!f) return;
       const cl = getActiveClass(); if (!cl) return;
       try {
+        toast(`Đang đọc danh sách từ "${f.name}"...`);
         const list = await window.HKNImporters.importStudentsFile(f);
-        if (!list.length) { toast('Không đọc được danh sách học sinh!'); return; }
-        cl.students = list; persist(); renderClassesView(); toast(`Đã nhập ${list.length} học sinh từ ${f.name}!`);
-      } catch (err) { alert(err.message || err); }
+        if (!list.length) {
+          alert(`Không tìm thấy danh sách học sinh trong "${f.name}". Hãy kiểm tra tệp có cột SBD/Mã SV và Họ tên (hoặc tải mẫu ở mục Mẫu file Excel).`);
+          return;
+        }
+        const newName = $('classNameInput').value.trim();
+        if (newName) cl.name = newName;
+        cl.students = list;
+        await persist(); renderClassesView(); syncClassSelectors();
+        setClassSavedBadge(`✓ Đã nhập & lưu ${list.length} HV (${new Date().toLocaleTimeString('vi-VN')})`);
+        toast(`Đã nhập & lưu bền vững ${list.length} học sinh từ ${f.name}!`);
+      } catch (err) { alert('Lỗi nhập danh sách lớp: ' + (err.message || err)); }
     });
-    $('btnDeleteClass').addEventListener('click', () => {
+    $('btnDeleteClass').addEventListener('click', async () => {
       if (state.classes.length <= 1) { toast('Cần giữ lại ít nhất 1 lớp!'); return; }
       const cl = getActiveClass(); if (!confirm(`Xóa lớp "${cl.name}"?`)) return;
-      state.classes = state.classes.filter((c) => c.id !== cl.id); activeClassId = state.classes[0].id; persist(); renderClassesView();
+      state.classes = state.classes.filter((c) => c.id !== cl.id); activeClassId = state.classes[0].id;
+      await persist(); renderClassesView(); syncClassSelectors();
+      toast('Đã xóa lớp');
     });
 
     // Excel templates
@@ -1677,7 +3095,68 @@
     $('omrThreshold').addEventListener('input', () => {
       state.threshold = Number($('omrThreshold').value);
       $('omrThresholdVal').textContent = state.threshold.toFixed(2);
-      persist(); if (hasLoadedImage) runOMRGrading(false);
+      persist(); if (hasLoadedImage) runOMRGrading(false, false);
+    });
+    if ($('chkAiTeacherMode')) $('chkAiTeacherMode').addEventListener('change', () => { state.aiTeacherMode = $('chkAiTeacherMode').checked; persist(); toast('Đã cập nhật chế độ AI tự chỉnh tọa độ X/Y!'); });
+    if ($('chkAutoAiOcr')) $('chkAutoAiOcr').addEventListener('change', () => { state.autoAiOcr = $('chkAutoAiOcr').checked; persist(); toast('Đã cập nhật chế độ AI OCR đọc Tên/SBD/Lớp!'); });
+    if ($('chkAdvResultPopup')) $('chkAdvResultPopup').addEventListener('change', () => { state.advResultPopup = $('chkAdvResultPopup').checked; persist(); toast('Đã cập nhật chế độ màn hình kết quả Xem nâng cao!'); });
+    if ($('btnSaveGeminiKey')) $('btnSaveGeminiKey').addEventListener('click', () => {
+      const cleaned = $('geminiApiKeyInput').value.trim();
+      $('geminiApiKeyInput').value = cleaned;
+      state.geminiApiKey = cleaned;
+      persist();
+      updateGeminiKeyStatusIdle();
+      toast(state.geminiApiKey ? 'Đã lưu Gemini Vision API Key! Bấm "🔍 Kiểm tra Key" để thử kết nối.' : 'Đã xóa Key — chuyển về chế độ Tesseract OCR miễn phí 100%.');
+    });
+
+    if ($('btnTestGeminiKey')) $('btnTestGeminiKey').addEventListener('click', async () => {
+      const btn = $('btnTestGeminiKey');
+      const statusEl = $('geminiKeyTestStatus');
+      const keyVal = $('geminiApiKeyInput').value.trim();
+      $('geminiApiKeyInput').value = keyVal;
+
+      if (!window.HKNAiOcr || !window.HKNAiOcr.testGeminiApiKey) {
+        toast('Không tìm thấy mô-đun kiểm tra Gemini API Key.');
+        return;
+      }
+
+      btn.disabled = true;
+      const origLabel = btn.textContent;
+      btn.textContent = '⏳ Đang kiểm tra...';
+      if (statusEl) {
+        statusEl.className = 'key-test-status testing';
+        statusEl.textContent = '⏳ Đang gửi yêu cầu kiểm tra kết nối tới Google Gemini AI...';
+      }
+
+      try {
+        const res = await window.HKNAiOcr.testGeminiApiKey(keyVal);
+        if (res.ok) {
+          // Tự động lưu luôn Key vừa kiểm tra thành công để giáo viên không quên bấm Lưu!
+          if (state.geminiApiKey !== keyVal) {
+            state.geminiApiKey = keyVal;
+            persist();
+          }
+          if (statusEl) {
+            statusEl.className = 'key-test-status ok';
+            statusEl.textContent = res.message + ' (Đã tự động lưu Key)';
+          }
+          toast(`✓ Kết nối Gemini thành công (${res.model} · ${res.latencyMs}ms)!`);
+        } else {
+          if (statusEl) {
+            statusEl.className = 'key-test-status err';
+            statusEl.textContent = '✕ ' + res.message;
+          }
+          toast('Kiểm tra Key thất bại — xem chi tiết ngay bên dưới ô nhập Key.');
+        }
+      } catch (err) {
+        if (statusEl) {
+          statusEl.className = 'key-test-status err';
+          statusEl.textContent = '✕ Lỗi khi kiểm tra kết nối: ' + (err.message || err);
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origLabel;
+      }
     });
 
     const toggleTheme = () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; persist(); applyTheme(); };
@@ -1704,6 +3183,23 @@
       } catch (_) { toast('Chưa có bản phát hành trên GitHub Releases.'); }
     });
 
+    if ($('btnClearCacheReload')) {
+      $('btnClearCacheReload').addEventListener('click', async () => {
+        if (!confirm('Làm mới bộ đệm trình duyệt để cập nhật bản mới & ảnh thư viện trên điện thoại? (Dữ liệu lớp học, đề thi và điểm số của bạn vẫn được giữ nguyên 100%)')) return;
+        try {
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+          }
+          if ('serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map((r) => r.unregister()));
+          }
+        } catch (_) {}
+        location.reload();
+      });
+    }
+
     $('btnHomeDonate').addEventListener('click', openDonateModal);
     $('btnDrawerDonate').addEventListener('click', () => { closeDrawer(); openDonateModal(); });
     $('btnCloseInfoModal').addEventListener('click', () => $('infoModal').classList.remove('open'));
@@ -1729,6 +3225,29 @@
 
     window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstallPrompt = e; $('btnInstallPwa').style.display = 'inline-flex'; });
     $('btnInstallPwa').addEventListener('click', async () => { if (!deferredInstallPrompt) return; deferredInstallPrompt.prompt(); await deferredInstallPrompt.userChoice; deferredInstallPrompt = null; $('btnInstallPwa').style.display = 'none'; });
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('./sw.js').catch(() => {});
+    // Khôi phục dữ liệu bền vững & ảnh thư viện từ IndexedDB ngay khi mở app (sửa triệt để mất lớp/mất ảnh trên điện thoại)
+    if (navigator.storage && navigator.storage.persist) {
+      navigator.storage.persist().catch(() => {});
+    }
+    window.HKNStorage.hydrateStateAsync(state).then(({ state: hydrated, idbActive }) => {
+      state = hydrated;
+      if (!state.exams.some((e) => e.id === activeExamId)) activeExamId = state.exams[0] ? state.exams[0].id : null;
+      if (!state.classes.some((c) => c.id === activeClassId)) activeClassId = state.classes[0] ? state.classes[0].id : null;
+      applyTheme();
+      updateHomeSummary();
+      if ($('chkAutoCaptureCam')) $('chkAutoCaptureCam').checked = Boolean(state.autoCapture);
+      if (currentView === 'vExams') renderExamsView();
+      if (currentView === 'vExamDetail') renderExamDetail();
+      if (currentView === 'vSheets') renderTemplatesView();
+      if (currentView === 'vClasses') renderClassesView();
+      if (currentView === 'vShareImages') renderGalleryView();
+      if (idbActive && $('classSaveStatus')) $('classSaveStatus').textContent = '✓ Bộ nhớ bền vững IndexedDB (Đang bật)';
+    }).catch(() => {});
+
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('./sw.js').then((reg) => {
+        if (reg.update) reg.update().catch(() => {});
+      }).catch(() => {});
+    }
   });
 })();
