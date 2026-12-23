@@ -10,8 +10,8 @@
 
   <p>
     🌐 Dùng ngay bản Web / PWA:
-    <a href="https://huynhkhanhnhi.github.io/ScanTN_v1/">
-      <strong>huynhkhanhnhi.github.io/ScanTN_v1</strong>
+    <a href="https://huynhkhanhnhi.github.io/HKN-ScanTN/">
+      <strong>huynhkhanhnhi.github.io/HKN-ScanTN</strong>
     </a>
   </p>
 </div>
@@ -22,8 +22,8 @@
 
 | STT | Nền tảng | Liên kết tải phiên bản mới nhất |
 | :-: | :--- | :--- |
-| 1 | 💻 Windows 10 / 11 (`.msi`) | [**Tải HKN-ScanTN.msi**](https://github.com/huynhkhanhnhi/ScanTN_v1/releases/latest/download/HKN-ScanTN.msi) |
-| 2 | 🌐 Web / Điện thoại (PWA) | [**Mở HKN-ScanTN Online**](https://huynhkhanhnhi.github.io/ScanTN_v1/) → Chọn *Cài đặt ứng dụng / Thêm vào màn hình chính* |
+| 1 | 💻 Windows 10 / 11 (`.msi`) | [**Tải HKN-ScanTN.msi**](https://github.com/huynhkhanhnhi/HKN-ScanTN/releases/latest/download/HKN-ScanTN.msi) |
+| 2 | 🌐 Web / Điện thoại (PWA) | [**Mở HKN-ScanTN Online**](https://huynhkhanhnhi.github.io/HKN-ScanTN/) → Chọn *Cài đặt ứng dụng / Thêm vào màn hình chính* |
 
 > **Lưu ý khi cài trên Windows:** Nếu Windows SmartScreen hiện cảnh báo tệp mới, chọn **More info** (Thông tin thêm) → **Run anyway** (Vẫn chạy) để tiến hành cài đặt.
 
