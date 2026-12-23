@@ -1,0 +1,16 @@
+{
+  "name": "hkn-scantn",
+  "version": "3.0.0",
+  "description": "HKN-ScanTN - Phan mem quet va cham thi trac nghiem (Huynh Khanh Nhi)",
+  "author": "Huynh Khanh Nhi",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "prepare:dist": "node scripts/prepare-dist.mjs",
+    "tauri": "tauri",
+    "build:msi": "tauri build --bundles msi"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}

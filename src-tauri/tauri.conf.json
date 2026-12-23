@@ -1,0 +1,48 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "HKN-ScanTN",
+  "version": "3.0.0",
+  "identifier": "vn.huynhkhanhnhi.hknscantn",
+  "build": {
+    "beforeBuildCommand": "node scripts/prepare-dist.mjs",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "HKN-ScanTN - Chấm thi Trắc nghiệm | Huỳnh Khánh Nhi",
+        "width": 1260,
+        "height": 850,
+        "minWidth": 880,
+        "minHeight": 640,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "msi"
+    ],
+    "publisher": "Huynh Khanh Nhi",
+    "copyright": "Copyright (c) 2026 Huynh Khanh Nhi",
+    "shortDescription": "HKN-ScanTN - Multiple-Choice OMR Grading Software",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "windows": {
+      "wix": {
+        "language": "en-US"
+      }
+    }
+  }
+}

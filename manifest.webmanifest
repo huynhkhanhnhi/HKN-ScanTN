@@ -1,0 +1,39 @@
+{
+  "id": "/HKN-ScanTN/",
+  "name": "HKN-ScanTN - Chấm thi Trắc nghiệm",
+  "short_name": "HKN-ScanTN",
+  "description": "Phần mềm quét và chấm phiếu trả lời trắc nghiệm của Huỳnh Khánh Nhi",
+  "lang": "vi",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#1558b0",
+  "background_color": "#e8f1fb",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
