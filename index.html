@@ -9,14 +9,16 @@
   <meta name="theme-color" content="#1558b0">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="HKN-ScanTN">
-  <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="icon.png" type="image/png">
-  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="./css/style.css">
 
   <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/qrcode@1.5.4/build/qrcode.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 </head>
 <body>
   <header class="app-header">
@@ -27,7 +29,7 @@
     <div class="hdr-center">
       <div class="hdr-title" id="hdrTitle">HKN-ScanTN - Chấm thi Trắc nghiệm</div>
       <div class="hdr-sub" id="hdrSub">Chấm nhanh · Chính xác · Tiết kiệm thời gian</div>
-      <div class="hdr-ver">Version <span id="hdrVersion">3.0.0</span> · Huỳnh Khánh Nhi</div>
+      <div class="hdr-ver">Version <span id="hdrVersion">3.3.8</span> · Huỳnh Khánh Nhi</div>
     </div>
     <div class="hdr-right">
       <button class="hdr-btn" id="btnInstallPwa" style="display:none" title="Cài ứng dụng PWA">⬇</button>
@@ -38,10 +40,10 @@
   <div class="drawer-overlay" id="drawerOverlay"></div>
   <aside class="drawer-panel" id="drawerPanel">
     <div class="drawer-head">
-      <img src="icon.png" alt="HKN-ScanTN">
+      <img src="./icon.png" alt="HKN-ScanTN">
       <div>
         <div style="font-weight:800;font-size:1.05rem">HKN-ScanTN</div>
-        <div style="font-size:0.78rem;opacity:0.9">Huỳnh Khánh Nhi · v<span id="drawerVer">3.0.0</span></div>
+        <div style="font-size:0.78rem;opacity:0.9">Huỳnh Khánh Nhi · v<span id="drawerVer">3.3.8</span></div>
       </div>
     </div>
     <div class="drawer-list">
@@ -224,6 +226,10 @@
           </div>
           <div class="btn-group">
             <select id="detailExamTemplateSelect" style="width:auto;padding:6px 10px;font-size:0.82rem" title="Đổi loại phiếu"></select>
+            <select id="detailExamSheetModeSelect" style="width:auto;padding:6px 10px;font-size:0.82rem" title="Chế độ phiếu (Mặc định: Phiếu đầy đủ)">
+              <option value="full">Phiếu đầy đủ (Mặc định)</option>
+              <option value="cut">Phiếu cắt phách</option>
+            </select>
             <select id="detailExamClassSelect" style="width:auto;padding:6px 10px;font-size:0.82rem" title="Đổi lớp liên kết"></select>
           </div>
         </div>
@@ -244,14 +250,17 @@
         <div class="grid-scan">
           <div class="card">
             <div class="card-header">
-              <div class="card-title">📷 Quét Camera / Chọn ảnh phiếu bài làm</div>
+              <div class="card-title">📷 Quét Camera / Nạp Ảnh &amp; PDF bài làm</div>
               <div class="btn-group">
                 <button class="btn btn-primary btn-sm" id="btnStartCam">▶ Mở Camera</button>
                 <select id="cameraSelect" style="display:none;width:auto;padding:5px 8px;font-size:0.8rem"></select>
+                <label class="cam-auto-toggle" id="lblAutoCaptureCam" style="display:none" title="Tự động chụp khi Camera khóa ổn định đủ 4 góc đen">
+                  <input type="checkbox" id="chkAutoCaptureCam" checked> 🤖 Tự chụp ngay lần 1
+                </label>
                 <button class="btn btn-success btn-sm" id="btnCaptureCam" style="display:none">📸 Chụp &amp; Chấm</button>
                 <button class="btn btn-danger btn-sm" id="btnStopCam" style="display:none">⏹ Tắt</button>
-                <label class="btn btn-outline btn-sm" for="fileSheetInput">🖼 Chọn ảnh phiếu</label>
-                <input type="file" id="fileSheetInput" accept="image/*" multiple hidden>
+                <label class="btn btn-outline btn-sm" for="fileSheetInput">🖼 Chọn Ảnh / PDF</label>
+                <input type="file" id="fileSheetInput" accept="image/*,.pdf,application/pdf" multiple hidden>
                 <button class="btn btn-warning btn-sm" id="btnDemoSheet" title="Tạo phiếu tô thử trực tiếp trên chính mẫu phiếu PDF đã chọn">⚡ Chấm thử phiếu mẫu</button>
               </div>
             </div>
@@ -261,30 +270,35 @@
               <div class="btn-group">
                 <button class="btn btn-outline btn-sm" id="btnBatchPrev">◀ Trước</button>
                 <button class="btn btn-primary btn-sm" id="btnBatchSaveNext">💾 Lưu &amp; Tờ tiếp ▶</button>
+                <button class="btn btn-success btn-sm" id="btnBatchAutoAll" title="Tự động chấm và lưu lần lượt tất cả các tờ còn lại trong hàng đợi">⚡ Chấm tự động tất cả</button>
                 <button class="btn btn-outline btn-sm" id="btnBatchNext">Bỏ qua ▶</button>
               </div>
             </div>
 
             <div class="scanner-stage">
               <video id="cameraVideo" playsinline autoplay muted></video>
+              <canvas id="camOverlayCanvas"></canvas>
+              <div class="cam-live-badge" id="camLiveBadge">Đang tìm 4 ô vuông góc đen...</div>
               <div class="cam-guide-overlay" id="camGuideOverlay">
                 <div class="cam-guide-frame">
-                  <div class="cam-guide-label">Đưa 4 ô vuông đen ở 4 góc phiếu vào khung hình rồi bấm Chụp &amp; Chấm</div>
+                  <div class="cam-guide-label">Đưa 4 ô vuông đen ở 4 góc phiếu vào khung — Tự động nắn phẳng khi bị nghiêng lệch!</div>
                 </div>
               </div>
               <canvas id="scanCanvas"></canvas>
               <div class="stage-placeholder" id="stagePlaceholder">
-                <h3>Chấm linh hoạt &amp; Chính xác theo mẫu phiếu đã chọn</h3>
-                <p>Bấm <b>Mở Camera</b>, <b>Chọn ảnh phiếu</b> (hỗ trợ nhiều ảnh), hoặc bấm <b>⚡ Chấm thử phiếu mẫu</b>.</p>
-                <p style="margin-top:8px;font-size:0.82rem">Quy tắc chấm: Chỉ chấm ô tô tròn đậm · Câu không tô không chấm · Có 2 vùng tô đậm/lợt sẽ <b>ưu tiên chọn ô đậm nhất</b> · Tự dò 4 góc đen hoặc linh hoạt kéo tay 4 điểm góc.</p>
+                <h3>Quét đa tầng HKN-ScanTN — Tự nắn phẳng 4 góc &amp; Khớp tâm ô</h3>
+                <p>Bấm <b>Mở Camera</b>, <b>Chọn Ảnh / PDF</b> (hỗ trợ cả tệp PDF nhiều trang từ máy scan), hoặc bấm <b>⚡ Chấm thử phiếu mẫu</b>.</p>
+                <p style="margin-top:8px;font-size:0.82rem">Công nghệ v3.3.8: Tự động kéo phẳng phiếu nghiêng lệch phối cảnh · Tự bám tâm từng cụm ô tròn · Ưu tiên ô đậm nhất · Bỏ trống không chấm.</p>
               </div>
             </div>
 
             <div class="btn-group" style="margin-top:12px;justify-content:space-between">
               <div class="btn-group">
-                <button class="btn btn-outline btn-sm" id="btnRegrade" disabled>🎯 Quét lại từ 4 góc</button>
+                <button class="btn btn-outline btn-sm" id="btnToggleFlatView" disabled title="Chuyển giữa ảnh đã nắn phẳng vuông góc và ảnh gốc (để kéo chỉnh tay 4 góc)">📐 Xem ảnh gốc / Kéo 4 góc</button>
+                <button class="btn btn-outline btn-sm" id="btnRegrade" disabled>🎯 Quét lại</button>
                 <button class="btn btn-outline btn-sm" id="btnResetCorners" disabled>↺ Tự dò lại 4 góc</button>
-                <button class="btn btn-outline btn-sm" id="btnRotateImg" disabled>↻ Xoay ảnh 90°</button>
+                <button class="btn btn-outline btn-sm" id="btnRotateImg" disabled>↻ Xoay 90°</button>
+                <button class="btn btn-primary btn-sm" id="btnOpenAdvResult" disabled title="Mở màn hình Xem nâng cao toàn màn hình">👁 Xem nâng cao</button>
               </div>
               <div style="font-size:0.78rem;color:var(--text-muted)">
                 <b style="color:#1db964">● Đúng</b> · <b style="color:#dc2626">● Sai</b> · <b style="color:#f59e0b">● Đáp án chuẩn</b> · <b style="color:#7c3aed">● Ưu tiên ô đậm</b>
@@ -295,7 +309,10 @@
           <div class="card">
             <div class="card-header">
               <div class="card-title">✅ Kết quả &amp; Lưu Lịch sử Chấm</div>
-              <button class="btn btn-success btn-sm" id="btnSaveResult" disabled>💾 Lưu vào Lịch sử</button>
+              <div class="btn-group">
+                <button class="btn btn-outline btn-sm" id="btnAiReadHeader" disabled title="AI luôn tự sao chép khi đưa phiếu lên — bấm nút này chỉ khi muốn đọc lại">↻ Đọc lại đầu phiếu</button>
+                <button class="btn btn-success btn-sm" id="btnSaveResult" disabled>💾 Lưu vào Lịch sử</button>
+              </div>
             </div>
 
             <div class="detect-strip" id="omrDetectStrip"></div>
@@ -310,14 +327,26 @@
                 <input type="text" id="scanManualCode" placeholder="Gõ nếu HV ghi tay">
               </div>
             </div>
-            <div class="form-row">
+            <div class="header-strip-box" id="scanHeaderStripBox">
+              <div class="header-strip-head">
+                <span>🔍 Phần đầu phiếu gốc (AI tự động sao chép Họ tên &amp; Mã SV)</span>
+                <span class="header-ocr-badge" id="headerOcrBadge">Đang chờ quét...</span>
+              </div>
+              <img id="scanHeaderStripImg" class="header-strip-img" alt="Phần đầu phiếu thí sinh" title="Bấm để phóng to phần đầu phiếu gốc">
+            </div>
+
+            <div class="student-info-row">
               <div class="field">
                 <label for="scanStudentId">Số báo danh / Mã SV</label>
-                <input type="text" id="scanStudentId" placeholder="VD: 00025001">
+                <input type="text" id="scanStudentId" autocomplete="off" placeholder="Tự đọc từ phiếu gốc">
               </div>
               <div class="field">
-                <label for="scanStudentName">Họ và tên thí sinh</label>
-                <input type="text" id="scanStudentName" placeholder="Tự khớp từ Lớp học">
+                <label for="scanStudentName">Họ và tên học viên</label>
+                <input type="text" id="scanStudentName" autocomplete="off" placeholder="Tự đọc từ phiếu gốc">
+              </div>
+              <div class="field">
+                <label for="scanStudentClass">Tên lớp</label>
+                <input type="text" id="scanStudentClass" placeholder="Tự điền theo Lớp">
               </div>
             </div>
 
@@ -419,7 +448,7 @@
             <table>
               <thead>
                 <tr>
-                  <th>STT</th><th>SBD / Mã SV</th><th>Họ và tên</th><th>Mã đề</th>
+                  <th>STT</th><th>SBD / Mã HV</th><th>Họ và tên</th><th>Lớp</th><th>Mã đề</th>
                   <th>P.I</th><th>P.II</th><th>P.III</th><th>Tổng điểm</th><th>Thao tác</th>
                 </tr>
               </thead>
@@ -448,14 +477,14 @@
     <section id="vSheets" class="view-section">
       <div class="card">
         <div class="card-header">
-          <div class="card-title">🖨 4 Mẫu phiếu chuẩn tích hợp sẵn &amp; Mẫu phiếu tự tải lên</div>
+          <div class="card-title">🖨 5 Mẫu phiếu chuẩn tích hợp sẵn (gồm Mẫu Trung Cấp Công nghệ và Du Lịch) &amp; Mẫu phiếu tự tải lên</div>
           <div class="btn-group">
-            <label class="btn btn-success btn-sm" for="fileCustomTplInput">📤 Tải mẫu phiếu từ máy tính (Ảnh PNG/JPG)</label>
-            <input type="file" id="fileCustomTplInput" accept="image/*" hidden>
+            <label class="btn btn-success btn-sm" for="fileCustomTplInput">📤 Tải mẫu phiếu (Ảnh PNG/JPG / PDF)</label>
+            <input type="file" id="fileCustomTplInput" accept="image/*,.pdf,application/pdf" hidden>
           </div>
         </div>
         <div class="alert alert-info">
-          <span>✅ Tích hợp sẵn tọa độ chuẩn 100% cho 4 mẫu phiếu: <b>Phiếu BGD 4MĐ</b>, <b>Phiếu QM2025 4MĐ</b>, <b>Phiếu TNMaker 4MĐ</b>, <b>Phiếu HSG (40.16.12)</b>. Nếu đơn vị bạn dùng phiếu khác, nhấn <b>📤 Tải mẫu phiếu từ máy tính</b> để căn chỉnh và lưu mẫu mới!</span>
+          <span>✅ Tích hợp sẵn tọa độ chuẩn 100% cho 5 mẫu phiếu (mặc định chế độ Phiếu đầy đủ): <b>Phiếu BGD 4MĐ</b>, <b>Phiếu QM2025 4MĐ</b>, <b>Phiếu TNMaker 4MĐ</b>, <b>Phiếu HSG (40.16.12)</b> và <b>Mẫu Trung Cấp Công nghệ và Du Lịch</b>. Nếu đơn vị bạn dùng phiếu khác, nhấn <b>📤 Tải mẫu phiếu từ máy tính</b> để căn chỉnh và lưu mẫu mới!</span>
         </div>
         <div class="tpl-card-grid" id="templateCardsGrid"></div>
       </div>
@@ -472,7 +501,11 @@
         <div class="grid-scan">
           <div style="text-align:center;background:#0f172a;padding:10px;border-radius:12px">
             <canvas id="calibCanvas"></canvas>
-            <div style="color:#cbd5e1;font-size:0.8rem;margin-top:6px">Kéo 4 chấm xanh ở 4 góc phiếu; các vòng tròn xanh lá hiển thị trực tiếp vị trí ô chấm trên mẫu của bạn.</div>
+            <div style="color:#cbd5e1;font-size:0.8rem;margin-top:6px">Hỗ trợ kéo 4 chấm xanh bằng cả chuột và ngón tay trên điện thoại; vòng tròn xanh lá tự động bám theo phối cảnh 4 góc.</div>
+            <div class="btn-group" style="justify-content:center;margin-top:8px">
+              <button class="btn btn-outline btn-sm" id="btnCalibAutoCorners" type="button">↺ Tự dò 4 góc đen</button>
+              <button class="btn btn-success btn-sm" id="btnCalibAiAutoGrid" type="button">🧠 AI Tự dò ô tròn &amp; Căn X/Y</button>
+            </div>
           </div>
 
           <div>
@@ -528,20 +561,28 @@
           <div class="card-header">
             <div class="card-title">👥 Học sinh / Sinh viên trong lớp</div>
             <div class="btn-group">
-              <label class="btn btn-success btn-sm" for="fileClassExcelInput">📂 Nhập Excel (.xlsx/.csv)</label>
-              <input type="file" id="fileClassExcelInput" accept=".xlsx,.xls,.csv" hidden>
+              <label class="btn btn-success btn-sm" for="fileClassExcelInput">📂 Nhập Excel / CSV</label>
+              <input type="file" id="fileClassExcelInput" accept=".xlsx,.xls,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain,*/*" hidden>
               <button class="btn btn-danger btn-sm" id="btnDeleteClass">🗑 Xóa lớp</button>
             </div>
           </div>
           <div class="form-row">
-            <div class="field"><label for="classNameInput">Tên lớp</label><input type="text" id="classNameInput"></div>
+            <div class="field"><label for="classNameInput">Tên lớp</label><input type="text" id="classNameInput" placeholder="VD: Lớp 10A3 - Tin học"></div>
             <div class="field" style="display:flex;align-items:flex-end"><button class="btn btn-primary btn-sm" id="btnSaveClassName" style="width:100%">💾 Lưu tên lớp</button></div>
           </div>
-          <div class="field" style="margin-bottom:10px">
-            <label for="classBulkStudents">Mỗi dòng: <code>SBD/MãSV, Họ và tên</code></label>
-            <textarea id="classBulkStudents" rows="5"></textarea>
+          <div class="quick-add-bar">
+            <div class="field"><label for="quickStuId">Thêm nhanh SBD</label><input type="text" id="quickStuId" placeholder="00025006"></div>
+            <div class="field"><label for="quickStuName">Họ và tên</label><input type="text" id="quickStuName" placeholder="Nguyễn Thị Mai"></div>
+            <button class="btn btn-indigo btn-sm" id="btnQuickAddStudent" type="button" style="height:38px">+ Thêm 1 HV</button>
           </div>
-          <div class="btn-group" style="margin-bottom:12px"><button class="btn btn-success btn-sm" id="btnSaveClassStudents">✔ Cập nhật danh sách lớp</button></div>
+          <div class="field" style="margin-bottom:10px">
+            <label for="classBulkStudents">Hoặc dán nhiều dòng (từ Excel / Zalo — hỗ trợ dấu phẩy, Tab hoặc khoảng trắng): <code>SBD, Họ và tên</code></label>
+            <textarea id="classBulkStudents" rows="5" placeholder="00025001, Nguyễn Văn An&#10;00025002 Trần Thị Bình"></textarea>
+          </div>
+          <div class="btn-group" style="margin-bottom:12px;justify-content:space-between">
+            <button class="btn btn-success btn-sm" id="btnSaveClassStudents" type="button">✔ Lưu &amp; Cập nhật danh sách lớp</button>
+            <span class="storage-pill" id="classSaveStatus">✓ Bộ nhớ bền vững IndexedDB</span>
+          </div>
           <div class="table-wrap" style="max-height:290px;overflow-y:auto">
             <table><thead><tr><th>STT</th><th>SBD / Mã SV</th><th>Họ và tên</th></tr></thead><tbody id="classStudentsTbody"></tbody></table>
           </div>
@@ -606,6 +647,7 @@
       <div class="grid-2">
         <div class="card">
           <div class="card-header"><div class="card-title">⚙️ Cấu hình OMR &amp; Hệ thống</div></div>
+          <div class="compute-status-pill" id="computePoolStatus">⚡ Đang khởi tạo bộ xử lý song song &amp; bộ nhớ thiết bị...</div>
           <div class="field" style="margin-bottom:14px">
             <label for="omrThreshold">Ngưỡng nhận diện ô tô đậm (Mặc định: <b>0.19</b> — giảm xuống 0.14 nếu tô nhạt, tăng lên 0.25 nếu giấy bẩn)</label>
             <div style="display:flex;align-items:center;gap:12px">
@@ -613,9 +655,36 @@
               <b id="omrThresholdVal">0.19</b>
             </div>
           </div>
+          <div class="struct-block" style="margin-top:8px;margin-bottom:14px">
+            <div class="struct-title" style="margin-bottom:8px">🧠 Cấu hình AI Chấm thi &amp; Xem nâng cao</div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;font-weight:600;margin-bottom:6px;cursor:pointer">
+              <input type="checkbox" id="chkAiTeacherMode" checked style="width:17px;height:17px">
+              AI Tự điều chỉnh tọa độ X/Y &amp; Tự dò ô tròn khi phiếu mẫu bị lệch
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;font-weight:600;margin-bottom:6px;cursor:pointer">
+              <input type="checkbox" id="chkAutoAiOcr" checked style="width:17px;height:17px">
+              Tự động chạy AI OCR đọc Họ tên, SBD, Lớp từ đầu phiếu (Tesseract tiếng Việt)
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;font-weight:600;margin-bottom:10px;cursor:pointer">
+              <input type="checkbox" id="chkAdvResultPopup" checked style="width:17px;height:17px">
+              Hiện màn hình Xem nâng cao (xanh dương) ngay sau khi quét
+            </label>
+            <div class="field">
+              <label for="geminiApiKeyInput">Gemini Vision API Key (Tùy chọn — Để trống vẫn chạy OCR tiếng Việt miễn phí 100%)</label>
+              <div class="gemini-key-row">
+                <input type="text" id="geminiApiKeyInput" autocomplete="off" spellcheck="false" placeholder="Dán AIza... nếu muốn AI đọc chữ viết tay siêu chính xác">
+                <div class="gemini-key-actions">
+                  <button class="btn btn-success btn-sm" id="btnSaveGeminiKey" type="button">💾 Lưu</button>
+                  <button class="btn btn-primary btn-sm" id="btnTestGeminiKey" type="button" title="Kiểm tra kết nối 1 chạm tới máy chủ Google Gemini">🔍 Kiểm tra Key</button>
+                </div>
+              </div>
+              <div class="key-test-status" id="geminiKeyTestStatus">Chưa gắn Key — Đang chạy chế độ OCR cục bộ miễn phí.</div>
+            </div>
+          </div>
           <div class="btn-group">
             <button class="btn btn-primary btn-sm" id="btnToggleThemeSettings">🌓 Đổi Sáng / Tối</button>
             <button class="btn btn-outline btn-sm" id="btnCheckUpdate">🔄 Kiểm tra cập nhật GitHub</button>
+            <button class="btn btn-warning btn-sm" id="btnClearCacheReload">🧹 Làm mới bộ đệm (Sửa ảnh/Web mobile)</button>
             <label class="btn btn-outline btn-sm" for="fileCustomDonateQr">☕ Gắn ảnh QR cá nhân</label>
             <input type="file" id="fileCustomDonateQr" accept="image/*" hidden>
           </div>
@@ -623,7 +692,7 @@
         <div class="card">
           <div class="card-header"><div class="card-title">ℹ️ Thông tin Phần mềm</div></div>
           <p><b>Phần mềm:</b> HKN-ScanTN — Chấm thi Trắc nghiệm</p>
-          <p><b>Phiên bản:</b> <span id="aboutVersion">3.0.0</span></p>
+          <p><b>Phiên bản:</b> <span id="aboutVersion">3.3.8</span></p>
           <p><b>Tác giả:</b> Huỳnh Khánh Nhi</p>
           <p><b>GitHub:</b> <a href="https://github.com/huynhkhanhnhi/HKN-ScanTN" target="_blank" rel="noopener">github.com/huynhkhanhnhi/HKN-ScanTN</a></p>
           <p><b>Web/PWA:</b> <a href="https://huynhkhanhnhi.github.io/HKN-ScanTN/" target="_blank" rel="noopener">huynhkhanhnhi.github.io/HKN-ScanTN</a></p>
@@ -666,6 +735,92 @@
     </div>
   </div>
 
+  <!-- MODAL CAMERA QUÉT 4 GÓC TOÀN MÀN HÌNH (HKN-ScanTN) -->
+  <div class="adv-cam-modal" id="advCamModal">
+    <div class="adv-cam-stage">
+      <video id="advCamVideo" playsinline autoplay muted></video>
+      <canvas id="advCamOverlay"></canvas>
+
+      <div class="adv-cam-topbar">
+        <button class="adv-cam-btn" id="btnCloseAdvCam" type="button">✕ Đóng</button>
+        <div class="adv-cam-pill" id="advCamStatusPill">Rà 4 ô vuông đen vào 4 khung sáng góc</div>
+        <div style="display:flex;gap:6px">
+          <button class="adv-cam-btn" id="btnAdvCamFlash" type="button" style="display:none" title="Bật/Tắt đèn Flash">⚡</button>
+          <button class="adv-cam-btn" id="btnAdvCamSwitch" type="button" style="display:none" title="Đổi Camera">🔄</button>
+        </div>
+      </div>
+
+      <div class="adv-cam-bottombar">
+        <label class="adv-cam-btn" style="cursor:pointer">
+          <input type="checkbox" id="chkAdvCamAuto" checked style="width:16px;height:16px"> Tự chụp ngay lần 1
+        </label>
+        <button class="adv-shutter-btn" id="btnAdvCamSnap" type="button" title="Chụp &amp; Chấm ngay">📸</button>
+        <select id="advCamSelect" class="adv-cam-btn" style="display:none;max-width:130px;padding:0 8px"></select>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL XEM NÂNG CAO TOÀN MÀN HÌNH (BANNER XANH DƯƠNG HKN-ScanTN) -->
+  <div class="adv-result-modal" id="advResultModal">
+    <div class="adv-res-header">
+      <div class="adv-res-nav">
+        <button class="adv-res-back" id="btnAdvResBack" type="button" title="Tắt xuống">‹</button>
+        <div class="adv-res-title">Xem nâng cao — Kết quả chấm phiếu</div>
+        <button class="adv-res-back" id="btnAdvResScanNextTop" type="button" title="Quét phiếu tiếp theo">📷</button>
+      </div>
+
+      <div class="adv-res-card">
+        <div class="adv-res-col">
+          <div class="adv-res-row">
+            <span class="lbl">Số báo danh</span>
+            <span class="val" id="advResSbd">--</span>
+          </div>
+          <div class="adv-res-row">
+            <span class="lbl">Họ tên / Lớp</span>
+            <span class="val" id="advResNameClass">--</span>
+          </div>
+          <div class="adv-res-row">
+            <span class="lbl">Mã đề</span>
+            <span class="val" id="advResCode">--</span>
+          </div>
+        </div>
+
+        <div class="adv-res-col">
+          <div class="adv-res-score-box">
+            <span class="adv-res-total-lbl">Tổng điểm</span>
+            <span class="adv-res-total-val" id="advResTotal">--</span>
+          </div>
+          <div class="adv-res-row" id="advResP1Row">
+            <span class="lbl">P1 &nbsp;<b id="advResP1Count">0/0</b></span>
+            <span class="adv-res-sub-score" id="advResP1Score">--</span>
+          </div>
+          <div class="adv-res-row" id="advResP2Row" style="display:none">
+            <span class="lbl">P2 &nbsp;<b id="advResP2Count">0 câu</b></span>
+            <span class="adv-res-sub-score" id="advResP2Score">--</span>
+          </div>
+          <div class="adv-res-row" id="advResP3Row" style="display:none">
+            <span class="lbl">P3 &nbsp;<b id="advResP3Count">0/0</b></span>
+            <span class="adv-res-sub-score" id="advResP3Score">--</span>
+          </div>
+        </div>
+
+        <div class="adv-res-meta-strip" id="advResMetaStrip"></div>
+      </div>
+    </div>
+
+    <div class="adv-res-body">
+      <div id="advResultEmpty">Chưa có ảnh phiếu để hiển thị. Vui lòng chọn ảnh, PDF hoặc mở Camera để quét phiếu trước.</div>
+      <canvas id="advResultCanvas"></canvas>
+    </div>
+
+    <div class="adv-res-footer">
+      <button class="btn btn-success btn-sm" id="btnAdvResSave" type="button">💾 Lưu lịch sử</button>
+      <button class="btn btn-primary btn-sm" id="btnAdvResSaveAndNext" type="button">📷 Lưu &amp; Quét tiếp</button>
+      <button class="btn btn-indigo btn-sm" id="btnAdvResEdit" type="button">✏️ Xem lại / Sửa tay</button>
+      <button class="btn btn-outline btn-sm" id="btnAdvResClose" type="button">✕ Tắt xuống</button>
+    </div>
+  </div>
+
   <div id="printArea" style="display:none"></div>
   <div id="toast"></div>
 
@@ -674,12 +829,15 @@
     <a href="https://github.com/huynhkhanhnhi/HKN-ScanTN" target="_blank" rel="noopener">GitHub</a>
   </footer>
 
-  <script src="js/config.js"></script>
-  <script src="js/templates-data.js"></script>
-  <script src="js/storage.js"></script>
-  <script src="js/importers.js"></script>
-  <script src="js/omr.js"></script>
-  <script src="js/exporter.js"></script>
-  <script src="js/app.js"></script>
+  <script src="./js/config.js?v=3.3.8"></script>
+  <script src="./js/templates-data.js?v=3.3.8"></script>
+  <script src="./js/storage.js?v=3.3.8"></script>
+  <script src="./js/pdf-helper.js?v=3.3.8"></script>
+  <script src="./js/worker-pool.js?v=3.3.8"></script>
+  <script src="./js/ai-ocr.js?v=3.3.8"></script>
+  <script src="./js/importers.js?v=3.3.8"></script>
+  <script src="./js/omr.js?v=3.3.8"></script>
+  <script src="./js/exporter.js?v=3.3.8"></script>
+  <script src="./js/app.js?v=3.3.8"></script>
 </body>
 </html>

@@ -1,34 +1,34 @@
 ======================================================================
-HƯỚNG DẪN ĐƯA HKN-ScanTN v3.0.0 LÊN GITHUB & XUẤT FILE HKN-ScanTN.msi
+HƯỚNG DẪN CẬP NHẬT HKN-ScanTN v3.3.8 LÊN GITHUB & XUẤT HKN-ScanTN.msi
 Tác giả: Huỳnh Khánh Nhi | Kho GitHub: github.com/huynhkhanhnhi/HKN-ScanTN
 ======================================================================
 
-XEM KÈM 4 HÌNH ẢNH MINH HỌA TRONG THƯ MỤC assets/:
-  - Buoc1_Tao_Repository_GitHub.png
-  - Buoc2_Day_Code_GitHub_Desktop.png
-  - Buoc3_Bat_Web_GitHub_Pages.png
-  - Buoc4_Xuat_File_HKN-ScanTN_MSI.png
+BƯỚC 1: GIẢI NÉN GÓI HKN-ScanTN-v3.3.8.zip
+  - Giải nén ra máy tính, mở thư mục HKN-ScanTN/ bên trong.
+  - Bật View -> Show -> Hidden items trên Windows để thấy đủ thư mục ẩn .github/.
 
-BƯỚC 1: TẠO KHO MÃ NGUỒN (REPOSITORY) TRÊN GITHUB
-  1. Đăng nhập github.com (tài khoản huynhkhanhnhi).
-  2. Bấm dấu cộng (+) góc trên phải -> chọn "New repository".
-  3. Đặt tên: HKN-ScanTN -> Chọn Public -> bấm "Create repository".
+BƯỚC 2: CẬP NHẬT MÃ NGUỒN LÊN KHO HKN-ScanTN (CHỌN 1 TRONG 2 CÁCH)
+  * Cách 1 (Khuyên dùng - GitHub Desktop):
+    1. Copy toàn bộ file & thư mục bên trong HKN-ScanTN/ dán đè (Replace)
+       vào thư mục kho HKN-ScanTN đã clone trên máy tính.
+    2. Mở GitHub Desktop -> nhập Summary: "Cap nhat HKN-ScanTN v3.3.8 camera chup ngay lan 1 & dong bo Ho ten/SBD"
+       -> bấm Commit to main -> bấm Push origin.
 
-BƯỚC 2: ĐẨY MÃ NGUỒN LÊN GITHUB BẰNG GITHUB DESKTOP
-  1. Mở GitHub Desktop -> Clone kho huynhkhanhnhi/HKN-ScanTN về máy.
-  2. Giải nén HKN-ScanTN-v3.0.0.zip -> copy toàn bộ file/thư mục bên trong
-     HKN-ScanTN/ dán vào thư mục kho vừa clone.
-  3. Nhập Summary "Phat hanh HKN-ScanTN v3.0.0" -> Commit to main -> Push origin.
+  * Cách 2 (Kéo thả trực tiếp trên trình duyệt Web GitHub):
+    1. Tải đè các tệp gốc (index.html, sw.js, package.json, README.md,
+       HUONG-DAN-DEPLOY-NHANH.txt, PROMPT-KY-THUAT-HKN-SCANTN-V3.3.8.txt).
+    2. Mở từng thư mục và tải lên/tải đè tệp tương ứng:
+       - js/ (đảm bảo có đủ worker-pool.js + tải đè ai-ocr.js, app.js, omr.js, config.js)
+       - css/ (style.css)
+       - src-tauri/ (Cargo.toml, tauri.conf.json)
+       - .github/workflows/ (build-msi.yml)
 
-BƯỚC 3: BẬT TRANG WEB / PWA MIỄN PHÍ (DÙNG ĐƯỢC CAMERA 100%)
-  1. Vào kho trên GitHub -> tab Settings -> cột trái chọn Pages.
-  2. Branch chọn main và / (root) -> bấm Save.
-  3. Đợi 1-2 phút -> mở https://huynhkhanhnhi.github.io/HKN-ScanTN/
+BƯỚC 3: KIỂM TRA BẢN WEB / PWA TRÊN MÁY TÍNH & ĐIỆN THOẠI
+  1. Vào thẻ Actions -> đợi pages-build-deployment chuyển dấu tích xanh (1-2 phút).
+  2. Mở https://huynhkhanhnhi.github.io/HKN-ScanTN/ kiểm tra hiện "Version 3.3.8".
+  3. Nếu điện thoại còn lưu bản cũ: vào Cài đặt -> bấm "Làm mới bộ đệm".
 
-BƯỚC 4: TỰ ĐỘNG XUẤT FILE HKN-ScanTN.msi (KHÔNG CẦN CÀI RUST/C++)
-  1. Vào Settings -> Actions -> General -> Workflow permissions
-     -> chọn "Read and write permissions" -> Save (chỉ làm 1 lần).
-  2. Vào tab Actions -> chọn "Build & Release HKN-ScanTN.msi"
-     -> bấm Run workflow -> nhập 3.0.0 -> bấm Run workflow.
-  3. Đợi 4-6 phút -> quay lại trang chủ kho -> mục Releases bên phải
-     để tải tệp HKN-ScanTN.msi cài lên Windows 10/11!
+BƯỚC 4: XUẤT TỰ ĐỘNG FILE HKN-ScanTN.msi BẢN 3.3.8
+  1. Vào thẻ Actions -> chọn "Build & Release HKN-ScanTN.msi".
+  2. Bấm "Run workflow" -> nhập phiên bản: 3.3.8 -> bấm nút xanh "Run workflow".
+  3. Đợi 5-15 phút hiện dấu tích xanh -> vào Releases tải HKN-ScanTN.msi!
