@@ -1,9 +1,9 @@
 ======================================================================
-HƯỚNG DẪN CẬP NHẬT HKN-ScanTN v3.3.12 LÊN GITHUB & XUẤT HKN-ScanTN.msi
+HƯỚNG DẪN CẬP NHẬT HKN-ScanTN v3.3.13 LÊN GITHUB & XUẤT HKN-ScanTN.msi
 Tác giả: Huỳnh Khánh Nhi | Kho GitHub: github.com/huynhkhanhnhi/HKN-ScanTN
 ======================================================================
 
-BƯỚC 1: GIẢI NÉN GÓI HKN-ScanTN-v3.3.12.zip
+BƯỚC 1: GIẢI NÉN GÓI HKN-ScanTN-v3.3.13.zip
   - Giải nén ra máy tính, mở thư mục HKN-ScanTN/ bên trong.
   - Bật View -> Show -> Hidden items trên Windows để thấy đủ thư mục ẩn .github/.
 
@@ -11,12 +11,12 @@ BƯỚC 2: CẬP NHẬT MÃ NGUỒN LÊN KHO HKN-ScanTN (CHỌN 1 TRONG 2 CÁCH)
   * Cách 1 (Khuyên dùng - GitHub Desktop):
     1. Copy toàn bộ file & thư mục bên trong HKN-ScanTN/ dán đè (Replace)
        vào thư mục kho HKN-ScanTN đã clone trên máy tính.
-    2. Mở GitHub Desktop -> nhập Summary: "Cap nhat HKN-ScanTN v3.3.12 camera chup ngay lan 1 & dong bo Ho ten/SBD"
+    2. Mở GitHub Desktop -> nhập Summary: "Cap nhat HKN-ScanTN v3.3.13 camera chup ngay lan 1 & dong bo Ho ten/SBD"
        -> bấm Commit to main -> bấm Push origin.
 
   * Cách 2 (Kéo thả trực tiếp trên trình duyệt Web GitHub):
     1. Tải đè các tệp gốc (index.html, sw.js, package.json, README.md,
-       HUONG-DAN-DEPLOY-NHANH.txt, PROMPT-KY-THUAT-HKN-SCANTN-V3.3.12.txt).
+       HUONG-DAN-DEPLOY-NHANH.txt, PROMPT-KY-THUAT-HKN-SCANTN-V3.3.13.txt).
     2. Mở từng thư mục và tải lên/tải đè tệp tương ứng:
        - js/ (đảm bảo có đủ worker-pool.js + tải đè ai-ocr.js, app.js, omr.js, config.js)
        - css/ (style.css)
@@ -25,10 +25,10 @@ BƯỚC 2: CẬP NHẬT MÃ NGUỒN LÊN KHO HKN-ScanTN (CHỌN 1 TRONG 2 CÁCH)
 
 BƯỚC 3: KIỂM TRA BẢN WEB / PWA TRÊN MÁY TÍNH & ĐIỆN THOẠI
   1. Vào thẻ Actions -> đợi pages-build-deployment chuyển dấu tích xanh (1-2 phút).
-  2. Mở https://huynhkhanhnhi.github.io/HKN-ScanTN/ kiểm tra hiện "Version 3.3.12".
+  2. Mở https://huynhkhanhnhi.github.io/HKN-ScanTN/ kiểm tra hiện "Version 3.3.13".
   3. Nếu điện thoại còn lưu bản cũ: vào Cài đặt -> bấm "Làm mới bộ đệm".
 
-BƯỚC 4: XUẤT TỰ ĐỘNG FILE HKN-ScanTN.msi BẢN 3.3.12
+BƯỚC 4: XUẤT TỰ ĐỘNG FILE HKN-ScanTN.msi BẢN 3.3.13
   1. Vào thẻ Actions -> chọn "Build & Release HKN-ScanTN.msi".
-  2. Bấm "Run workflow" -> nhập phiên bản: 3.3.12 -> bấm nút xanh "Run workflow".
+  2. Bấm "Run workflow" -> nhập phiên bản: 3.3.13 -> bấm nút xanh "Run workflow".
   3. Đợi 5-15 phút hiện dấu tích xanh -> vào Releases tải HKN-ScanTN.msi!

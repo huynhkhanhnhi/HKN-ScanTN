@@ -2,7 +2,7 @@
   <img src="assets/icon.png" alt="HKN-ScanTN Logo" width="136" height="136">
 </p>
 
-<h1 align="center">HKN-ScanTN — Chấm thi Trắc nghiệm AI (v3.3.12)</h1>
+<h1 align="center">HKN-ScanTN — Chấm thi Trắc nghiệm AI (v3.3.13)</h1>
 
 <p align="center">
   <b>Camera 4 góc chụp ngay lần 1 · Đồng bộ Họ tên &amp; Mã SV 2 màn hình · Lọc dấu chấm đọc SBD · Chạy song song không lag</b><br>
@@ -15,7 +15,7 @@
 
 ---
 
-## 📦 Tải & Cài đặt HKN-ScanTN (Version 3.3.12)
+## 📦 Tải & Cài đặt HKN-ScanTN (Version 3.3.13)
 
 | STT | Nền tảng | Liên kết tải phiên bản mới nhất |
 |-----|----------|----------------------------------|
@@ -24,7 +24,7 @@
 
 ---
 
-## ✨ Nâng cấp nổi bật bản v3.3.12
+## ✨ Nâng cấp nổi bật bản v3.3.13
 
 0. **Nút `🔍 Kiểm tra Key` 1 chạm ngay trong mục Cài đặt:** Kiểm tra tức thì kết nối Gemini Vision API Key (hiện tên mô hình phản hồi, tốc độ ms và tự động lưu khi hợp lệ; báo rõ nguyên nhân tiếng Việt nếu gặp lỗi `400/401/403/404/429` hoặc lỗi mạng).
 1. **Camera 4 góc siêu nhạy — Tự chụp & quét ngay lần khớp đầu tiên (không phải rà lại lần 2):**

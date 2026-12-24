@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon.png" type="image/png">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="./css/style.css?v=3.3.12">
+  <link rel="stylesheet" href="./css/style.css?v=3.3.13">
 
   <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
@@ -29,7 +29,7 @@
     <div class="hdr-center">
       <div class="hdr-title" id="hdrTitle">HKN-ScanTN - Chấm thi Trắc nghiệm</div>
       <div class="hdr-sub" id="hdrSub">Chấm nhanh · Chính xác · Tiết kiệm thời gian</div>
-      <div class="hdr-ver">Version <span id="hdrVersion">3.3.12</span> · Huỳnh Khánh Nhi</div>
+      <div class="hdr-ver">Version <span id="hdrVersion">3.3.13</span> · Huỳnh Khánh Nhi</div>
     </div>
     <div class="hdr-right">
       <button class="hdr-btn" id="btnInstallPwa" style="display:none" title="Cài ứng dụng PWA">⬇</button>
@@ -43,7 +43,7 @@
       <img src="./icon.png" alt="HKN-ScanTN">
       <div>
         <div style="font-weight:800;font-size:1.05rem">HKN-ScanTN</div>
-        <div style="font-size:0.78rem;opacity:0.9">Huỳnh Khánh Nhi · v<span id="drawerVer">3.3.12</span></div>
+        <div style="font-size:0.78rem;opacity:0.9">Huỳnh Khánh Nhi · v<span id="drawerVer">3.3.13</span></div>
       </div>
     </div>
     <div class="drawer-list">
@@ -290,7 +290,7 @@
               <div class="stage-placeholder" id="stagePlaceholder">
                 <h3>Quét đa tầng HKN-ScanTN — Tự nắn phẳng 4 góc &amp; Khớp tâm ô</h3>
                 <p>Bấm <b>Mở Camera</b>, <b>Chọn Ảnh / PDF</b> (hỗ trợ cả tệp PDF nhiều trang từ máy scan), hoặc bấm <b>⚡ Chấm thử phiếu mẫu</b>.</p>
-                <p style="margin-top:8px;font-size:0.82rem">Công nghệ v3.3.12: Tự động kéo phẳng phiếu nghiêng lệch phối cảnh · Tự bám tâm từng cụm ô tròn · Ưu tiên ô đậm nhất · Bỏ trống không chấm.</p>
+                <p style="margin-top:8px;font-size:0.82rem">Công nghệ v3.3.13: Tự động kéo phẳng phiếu nghiêng lệch phối cảnh · Tự bám tâm từng cụm ô tròn · Ưu tiên ô đậm nhất · Bỏ trống không chấm.</p>
               </div>
             </div>
 
@@ -695,7 +695,7 @@
         <div class="card">
           <div class="card-header"><div class="card-title">ℹ️ Thông tin Phần mềm</div></div>
           <p><b>Phần mềm:</b> HKN-ScanTN — Chấm thi Trắc nghiệm</p>
-          <p><b>Phiên bản:</b> <span id="aboutVersion">3.3.12</span></p>
+          <p><b>Phiên bản:</b> <span id="aboutVersion">3.3.13</span></p>
           <p><b>Tác giả:</b> Huỳnh Khánh Nhi</p>
           <p><b>GitHub:</b> <a href="https://github.com/huynhkhanhnhi/HKN-ScanTN" target="_blank" rel="noopener">github.com/huynhkhanhnhi/HKN-ScanTN</a></p>
           <p><b>Web/PWA:</b> <a href="https://huynhkhanhnhi.github.io/HKN-ScanTN/" target="_blank" rel="noopener">huynhkhanhnhi.github.io/HKN-ScanTN</a></p>
@@ -743,10 +743,19 @@
     <div class="adv-cam-stage">
       <video id="advCamVideo" playsinline webkit-playsinline autoplay muted disablepictureinpicture controlslist="nodownload nofullscreen noremoteplayback"></video>
       <canvas id="advCamOverlay"></canvas>
+      <div class="adv-cam-swipe-hint" id="advCamSwipeHint">⇄ Vuốt ngang để thoát Camera</div>
 
       <div class="adv-cam-topbar">
         <button class="adv-cam-btn" id="btnCloseAdvCam" type="button">✕ Đóng</button>
-        <div class="adv-cam-pill" id="advCamStatusPill">Rà 4 ô vuông đen vào 4 khung sáng góc</div>
+        <div class="adv-cam-status-wrap">
+          <div class="adv-cam-pill" id="advCamStatusPill">Rà đủ 4 ô vuông đen vào 4 khung sáng góc</div>
+          <div class="adv-cam-corner-dots" id="advCamCornerDots">
+            <span class="cam-cdot" data-c="0">TT</span>
+            <span class="cam-cdot" data-c="1">TP</span>
+            <span class="cam-cdot" data-c="3">DT</span>
+            <span class="cam-cdot" data-c="2">DP</span>
+          </div>
+        </div>
         <div style="display:flex;gap:6px">
           <button class="adv-cam-btn" id="btnAdvCamFlash" type="button" style="display:none" title="Bật/Tắt đèn Flash">⚡</button>
           <button class="adv-cam-btn" id="btnAdvCamSwitch" type="button" style="display:none" title="Đổi Camera">🔄</button>
@@ -754,11 +763,14 @@
       </div>
 
       <div class="adv-cam-bottombar">
-        <label class="adv-cam-btn" style="cursor:pointer">
-          <input type="checkbox" id="chkAdvCamAuto" checked style="width:16px;height:16px"> Tự chụp ngay lần 1
-        </label>
-        <button class="adv-shutter-btn" id="btnAdvCamSnap" type="button" title="Chụp &amp; Chấm ngay">📸</button>
-        <select id="advCamSelect" class="adv-cam-btn" style="display:none;max-width:130px;padding:0 8px"></select>
+        <div class="adv-cam-controls-row">
+          <label class="adv-cam-btn" style="cursor:pointer">
+            <input type="checkbox" id="chkAdvCamAuto" checked style="width:16px;height:16px"> Tự chụp 4/4 góc
+          </label>
+          <button class="adv-shutter-btn" id="btnAdvCamSnap" type="button" title="Chụp &amp; Chấm ngay">📸</button>
+          <select id="advCamSelect" class="adv-cam-btn" style="display:none;max-width:130px;padding:0 8px"></select>
+        </div>
+        <div class="adv-cam-swipe-tip" id="advCamSwipeTip">⇄ Vuốt ngang màn hình để thoát Camera · Giữ sáng liên tục</div>
       </div>
     </div>
   </div>
@@ -832,15 +844,15 @@
     <a href="https://github.com/huynhkhanhnhi/HKN-ScanTN" target="_blank" rel="noopener">GitHub</a>
   </footer>
 
-  <script src="./js/config.js?v=3.3.12"></script>
-  <script src="./js/templates-data.js?v=3.3.12"></script>
-  <script src="./js/storage.js?v=3.3.12"></script>
-  <script src="./js/pdf-helper.js?v=3.3.12"></script>
-  <script src="./js/worker-pool.js?v=3.3.12"></script>
-  <script src="./js/ai-ocr.js?v=3.3.12"></script>
-  <script src="./js/importers.js?v=3.3.12"></script>
-  <script src="./js/omr.js?v=3.3.12"></script>
-  <script src="./js/exporter.js?v=3.3.12"></script>
-  <script src="./js/app.js?v=3.3.12"></script>
+  <script src="./js/config.js?v=3.3.13"></script>
+  <script src="./js/templates-data.js?v=3.3.13"></script>
+  <script src="./js/storage.js?v=3.3.13"></script>
+  <script src="./js/pdf-helper.js?v=3.3.13"></script>
+  <script src="./js/worker-pool.js?v=3.3.13"></script>
+  <script src="./js/ai-ocr.js?v=3.3.13"></script>
+  <script src="./js/importers.js?v=3.3.13"></script>
+  <script src="./js/omr.js?v=3.3.13"></script>
+  <script src="./js/exporter.js?v=3.3.13"></script>
+  <script src="./js/app.js?v=3.3.13"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hkn-scantn-v3.3.12';
+const CACHE_NAME = 'hkn-scantn-v3.3.13';
 const CORE_ASSETS = [
   './',
   './index.html',
