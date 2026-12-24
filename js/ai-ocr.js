@@ -687,38 +687,58 @@
     return out;
   }
 
-  // Hỗ trợ CẢ hai chuẩn khóa chính thức của Google ("AIza..." & "AQ....") + Tự động dò danh sách mô hình sống qua ListModels!
+  // Hỗ trợ đa chuẩn khóa AI Vision miễn phí: Google Gemini ("AIza...", "AQ....") & Groq ("gsk_...")
+  // Tự động dò mô hình Free-tier đang có hạn mức sống qua ListModels (ưu tiên bản ổn định, loại mô hình preview quota = 0!)
   const cachedKeyRoute = new Map();
   const cachedKeyModels = new Map();
+
+  function isGroqKey(rawKey) {
+    const key = String(rawKey || '').trim();
+    return key.startsWith('gsk_') && key.length >= 24 && !/\s/.test(key);
+  }
 
   function isValidGeminiKeyFormat(rawKey) {
     const key = String(rawKey || '').trim();
     if (!key || /\s/.test(key) || key.length < 24) return false;
-    return key.startsWith('AIza') || key.startsWith('AQ.');
+    return key.startsWith('AIza') || key.startsWith('AQ.') || key.startsWith('gsk_');
   }
 
   function rankDiscoveredModel(modelId) {
     const id = String(modelId || '').toLowerCase();
-    // Loại các mô hình không dùng cho nhận diện ảnh/text thông thường
-    if (/(embedding|aqa|imagen|veo|tts|audio|live|robotics|computer-use|deep-research|gemma|learnlm|lyria|chirp)/.test(id)) {
+    // Loại triệt để các mô hình sinh ảnh/âm thanh/nhúng/thử nghiệm đặc thù vốn có hạn mức Free tier = 0 (gây lỗi 429 giả!)
+    if (/(embedding|aqa|imagen|veo|tts|audio|live|native|robotics|computer-use|deep-research|learnlm|lyria|chirp|image|thinking|bisociat|customtools)/.test(id)) {
       return -1;
     }
-    if (!id.includes('gemini')) return -1;
-    let score = 10;
-    if (id.includes('flash')) score += 50;
-    else if (id.includes('pro')) score += 20;
-    if (id.includes('lite')) score -= 6;
-    if (id.includes('gemini-3')) score += 28;
-    else if (id.includes('gemini-2.5')) score += 24;
-    else if (id.includes('gemini-flash-latest')) score += 22;
-    else if (id.includes('gemini-2.0')) score += 12;
-    if (id.includes('preview') || id.includes('exp')) score -= 4;
-    if (id.includes('001') || id.includes('002')) score -= 1;
+    const isGemini = id.includes('gemini');
+    const isGemma3 = /^gemma-3-(27b|12b|4b)-it/.test(id);
+    if (!isGemini && !isGemma3) return -1;
+
+    // Ưu tiên hàng đầu các mô hình ổn định có hạn mức Free tier cao nhất
+    if (id === 'gemini-2.5-flash-lite') return 120;
+    if (id === 'gemini-2.5-flash') return 115;
+    if (id === 'gemini-flash-lite-latest') return 112;
+    if (id === 'gemini-flash-latest') return 108;
+    if (id === 'gemini-2.0-flash-lite') return 104;
+    if (id === 'gemini-2.0-flash') return 100;
+    if (id === 'gemini-3-flash' || id === 'gemini-3-flash-preview') return 95;
+    if (id === 'gemma-3-27b-it') return 88;
+    if (id === 'gemma-3-12b-it') return 84;
+    if (id === 'gemma-3-4b-it') return 78;
+
+    let score = 20;
+    if (id.includes('flash')) score += 45;
+    else if (id.includes('pro')) score += 12;
+    if (id.includes('lite')) score += 6;
+    if (id.includes('gemini-2.5')) score += 22;
+    else if (id.includes('gemini-3')) score += 18;
+    else if (id.includes('gemini-2.0')) score += 14;
+    if (id.includes('preview') || id.includes('exp')) score -= 18;
+    if (id.includes('001') || id.includes('002')) score -= 2;
     return score;
   }
 
-  // Gọi ModelService.ListModels để tự động lấy đúng danh sách mô hình đang mở trên dự án của Key (không bao giờ dính 404 mô hình cũ!)
   async function discoverModelsForKey(key) {
+    if (isGroqKey(key)) return ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'];
     if (cachedKeyModels.has(key)) return cachedKeyModels.get(key);
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 9000) : null;
@@ -739,7 +759,7 @@
         .sort((a, b) => b.score - a.score)
         .map((x) => x.id);
 
-      const unique = [...new Set(ranked)].slice(0, 6);
+      const unique = [...new Set(ranked)].slice(0, 12);
       if (unique.length) {
         cachedKeyModels.set(key, unique);
         return unique;
@@ -752,7 +772,14 @@
   }
 
   function buildCandidateEndpoints(key) {
-    const isAq = key.startsWith('AQ.');
+    if (isGroqKey(key)) {
+      return [{
+        name: 'Groq Vision',
+        isOpenAiCompat: true,
+        buildUrl: () => 'https://api.groq.com/openai/v1/chat/completions',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` }
+      }];
+    }
     const genEndpoint = {
       name: 'Gemini API',
       buildUrl: (mdl) => `https://generativelanguage.googleapis.com/v1beta/models/${mdl}:generateContent?key=${encodeURIComponent(key)}`,
@@ -763,8 +790,7 @@
       buildUrl: (mdl) => `https://aiplatform.googleapis.com/v1/publishers/google/models/${mdl}:generateContent?key=${encodeURIComponent(key)}`,
       headers: { 'Content-Type': 'application/json' }
     };
-    // Khóa AQ. thử Gemini API trước nếu ListModels đã phản hồi trên generativelanguage, ngược lại thử cả 2 tuyến
-    const ordered = isAq ? [genEndpoint, vertexEndpoint] : [genEndpoint, vertexEndpoint];
+    const ordered = [genEndpoint, vertexEndpoint];
     const cached = cachedKeyRoute.get(key);
     if (cached && cached.endpointName) {
       ordered.sort((a, b) => (a.name === cached.endpointName ? -1 : b.name === cached.endpointName ? 1 : 0));
@@ -774,7 +800,11 @@
 
   async function getOrderedModelsForKey(key) {
     const discovered = await discoverModelsForKey(key);
-    const fallbackBase = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-3-flash-preview', 'gemini-2.0-flash'];
+    const fallbackBase = [
+      'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-lite-latest',
+      'gemini-flash-latest', 'gemini-2.0-flash-lite', 'gemini-2.0-flash',
+      'gemini-3-flash-preview', 'gemma-3-27b-it', 'gemma-3-12b-it'
+    ];
     const base = (discovered && discovered.length) ? discovered : fallbackBase;
     const cached = cachedKeyRoute.get(key);
     if (cached && cached.model && base.includes(cached.model)) {
@@ -783,7 +813,34 @@
     return base;
   }
 
-  // ĐỌC TRỰC TIẾP TỪ ẢNH GỐC BẰNG GEMINI VISION AI (TỰ ĐỘNG CHỌN MÔ HÌNH SỐNG + HỖ TRỢ CẢ KHÓA AIza... VÀ AQ....)
+  function parseAiJsonResponseText(txt) {
+    const jsonMatch = String(txt || '').match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return null;
+    const obj = JSON.parse(jsonMatch[0]);
+    const rawName = cleanHandwrittenName(obj.raw_name || obj.studentName || '');
+    const rawId = String(obj.raw_id || obj.studentId || '').trim();
+    const matchedId = String(obj.matched_id || '').trim();
+    const matchedName = String(obj.matched_name || '').trim();
+    const clsName = String(obj.class_name || obj.className || '').trim();
+    return {
+      studentId: rawId,
+      studentName: rawName,
+      matchedId,
+      matchedName,
+      className: clsName,
+      examCode: String(obj.exam_code || obj.examCode || '').replace(/\D/g, '').trim(),
+      confidence: Number(obj.confidence) || 0.90,
+      matchBasis: String(obj.match_basis || 'none'),
+      nameLineText: matchedName || rawName,
+      sbdLineText: matchedId || rawId,
+      digitZoneText: rawId,
+      cleanedTopStripText: stripBoilerplate(matchedName || rawName),
+      rawText: txt,
+      source: 'gemini-vision'
+    };
+  }
+
+  // ĐỌC TRỰC TIẾP TỪ ẢNH GỐC BẰNG AI VISION (TỰ ĐỘNG CHỌN MÔ HÌNH FREE-TIER SỐNG: GEMINI / GEMMA 3 / GROQ VISION)
   async function runGeminiVisionHeader(compactJpegDataUrl, apiKey, rosterLines, sheetMode) {
     const key = String(apiKey || '').trim();
     const b64 = String(compactJpegDataUrl || '').split(',')[1];
@@ -809,6 +866,36 @@
     const models = await getOrderedModelsForKey(key);
     const endpoints = buildCandidateEndpoints(key);
 
+    // Kênh Groq Vision (miễn phí, tương thích OpenAI Vision)
+    if (endpoints[0] && endpoints[0].isOpenAiCompat) {
+      const ep = endpoints[0];
+      let lastStatus = 0;
+      for (const mdl of models) {
+        const body = JSON.stringify({
+          model: mdl,
+          temperature: 0.02,
+          max_tokens: 300,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: compactJpegDataUrl } }
+            ]
+          }]
+        });
+        const res = await fetch(ep.buildUrl(mdl), { method: 'POST', headers: ep.headers, body });
+        if (res.ok) {
+          const data = await res.json();
+          cachedKeyRoute.set(key, { endpointName: ep.name, model: mdl });
+          const txt = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
+          return parseAiJsonResponseText(txt);
+        }
+        lastStatus = res.status;
+        if (res.status === 401 || res.status === 403) break;
+      }
+      throw new Error('Groq Vision API trả về lỗi ' + (lastStatus || 'mạng'));
+    }
+
     const makePayload = (strictJsonMode) => {
       const genCfg = { temperature: 0.02 };
       if (strictJsonMode) genCfg.responseMimeType = 'application/json';
@@ -827,9 +914,12 @@
     let data = null, lastStatus = 0;
     for (const ep of endpoints) {
       for (const mdl of models) {
+        const isGemma = mdl.toLowerCase().startsWith('gemma');
+        // Vertex Express không chạy gemma mở trực tiếp bằng đường dẫn google publisher
+        if (ep.name === 'Vertex Express' && isGemma) continue;
         for (let attempt = 0; attempt < 2; attempt++) {
           const url = ep.buildUrl(mdl);
-          const strictJson = attempt === 0;
+          const strictJson = !isGemma && attempt === 0;
           const res = await fetch(url, { method: 'POST', headers: ep.headers, body: makePayload(strictJson) });
           if (res.ok) {
             data = await res.json();
@@ -838,10 +928,7 @@
           }
           lastStatus = res.status;
           if (res.status === 400 && strictJson) continue;
-          if (res.status === 429 && attempt === 0) {
-            await new Promise((r) => setTimeout(r, 800));
-            continue;
-          }
+          if (res.status === 429) break; // Chuyển ngay sang mô hình tiếp theo có hạn mức Free-tier thay vì chờ!
           if (res.status === 401 || res.status === 403) break;
           break;
         }
@@ -853,32 +940,7 @@
 
     const parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
     const txt = parts.filter((p) => !p.thought).map((p) => p.text || '').join('\n').trim() || parts.map((p) => p.text || '').join('\n').trim();
-    const jsonMatch = txt.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return null;
-    const obj = JSON.parse(jsonMatch[0]);
-
-    const rawName = cleanHandwrittenName(obj.raw_name || obj.studentName || '');
-    const rawId = String(obj.raw_id || obj.studentId || '').trim();
-    const matchedId = String(obj.matched_id || '').trim();
-    const matchedName = String(obj.matched_name || '').trim();
-    const clsName = String(obj.class_name || obj.className || '').trim();
-
-    return {
-      studentId: rawId,
-      studentName: rawName,
-      matchedId,
-      matchedName,
-      className: clsName,
-      examCode: String(obj.exam_code || obj.examCode || '').replace(/\D/g, '').trim(),
-      confidence: Number(obj.confidence) || 0.90,
-      matchBasis: String(obj.match_basis || 'none'),
-      nameLineText: matchedName || rawName,
-      sbdLineText: matchedId || rawId,
-      digitZoneText: rawId,
-      cleanedTopStripText: stripBoilerplate(matchedName || rawName),
-      rawText: txt,
-      source: 'gemini-vision'
-    };
+    return parseAiJsonResponseText(txt);
   }
 
   // CHẾ ĐỘ DỰ PHÒNG OFFLINE (TESSERACT): CHỜ THƯ VIỆN TẢI + TỰ HỒI PHỤC WORKER + ĐỌC 3 CỬA SỔ SBD SẠCH!
@@ -1137,25 +1199,24 @@
   }
 
 
-  // Kiểm tra kết nối 1 chạm cho Gemini Vision API Key (tự gọi ListModels dò mô hình sống trên dự án của Key!)
+  // Kiểm tra kết nối 1 chạm cho AI Vision API Key (hỗ trợ Google Gemini AIza.../AQ.... & Groq miễn phí gsk_...)
   async function testGeminiApiKey(rawKey) {
     const key = String(rawKey || '').trim();
     if (!key) {
       return {
         ok: false,
         code: 'EMPTY',
-        message: 'Chưa có mã Key. Hãy dán mã bắt đầu bằng AIza... hoặc AQ.... rồi bấm Kiểm tra.'
+        message: 'Chưa có mã Key. Hãy dán mã Google Gemini (AIza... / AQ....) hoặc Groq miễn phí (gsk_...) rồi bấm Kiểm tra.'
       };
     }
     if (!isValidGeminiKeyFormat(key)) {
       return {
         ok: false,
         code: 'FORMAT',
-        message: 'Định dạng Key chưa đúng (phải bắt đầu bằng "AIza..." hoặc "AQ....", không chứa khoảng trắng).'
+        message: 'Định dạng Key chưa đúng (phải bắt đầu bằng "AIza...", "AQ...." hoặc "gsk_...", không chứa khoảng trắng).'
       };
     }
 
-    // Xóa cache cũ của Key này để kiểm tra mới hoàn toàn từ máy chủ Google
     cachedKeyModels.delete(key);
     cachedKeyRoute.delete(key);
 
@@ -1163,8 +1224,46 @@
     const discovered = await discoverModelsForKey(key);
     const models = (discovered && discovered.length)
       ? discovered
-      : ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-3-flash-preview', 'gemini-2.0-flash'];
+      : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-2.0-flash-lite', 'gemini-2.0-flash', 'gemma-3-27b-it', 'gemma-3-12b-it'];
     const endpoints = buildCandidateEndpoints(key);
+
+    // Kiểm tra nhanh cho Groq Vision (gsk_...)
+    if (endpoints[0] && endpoints[0].isOpenAiCompat) {
+      const ep = endpoints[0];
+      let lastSt = 0, lastDt = '';
+      for (const mdl of models) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+        try {
+          const body = JSON.stringify({ model: mdl, max_tokens: 16, temperature: 0, messages: [{ role: 'user', content: 'Reply OK' }] });
+          const opts = { method: 'POST', headers: ep.headers, body };
+          if (controller) opts.signal = controller.signal;
+          const res = await fetch(ep.buildUrl(mdl), opts);
+          if (timer) clearTimeout(timer);
+          if (res.ok) {
+            const latencyMs = Math.max(1, Date.now() - t0);
+            cachedKeyRoute.set(key, { endpointName: ep.name, model: mdl });
+            return {
+              ok: true,
+              code: '200',
+              model: `${mdl} (${ep.name})`,
+              latencyMs,
+              message: `✓ Kết nối thành công qua Groq Vision miễn phí! Mô hình ${mdl} phản hồi trong ${latencyMs} ms — Sẵn sàng đọc chữ viết tay.`
+            };
+          }
+          lastSt = res.status;
+          try {
+            const ej = await res.json();
+            if (ej && ej.error && ej.error.message) lastDt = String(ej.error.message).slice(0, 140);
+          } catch (_) {}
+          if (res.status === 401 || res.status === 403) break;
+        } catch (err) {
+          if (timer) clearTimeout(timer);
+          return { ok: false, code: 'NETWORK', message: `Không kết nối được Groq API (${(err && err.message) || err}).` };
+        }
+      }
+      return { ok: false, code: String(lastSt || 'ERR'), message: `Lỗi Groq API (${lastSt}): ${lastDt || 'Kiểm tra lại mã gsk_...'}` };
+    }
 
     const pingPayload = JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
@@ -1179,8 +1278,9 @@
     for (const ep of endpoints) {
       let epAuthFailed = false;
       for (const mdl of models) {
+        if (ep.name === 'Vertex Express' && mdl.toLowerCase().startsWith('gemma')) continue;
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 11000) : null;
         try {
           const url = ep.buildUrl(mdl);
           const fetchOpts = { method: 'POST', headers: ep.headers, body: pingPayload };
@@ -1191,7 +1291,7 @@
           if (res.ok) {
             const latencyMs = Math.max(1, Date.now() - t0);
             cachedKeyRoute.set(key, { endpointName: ep.name, model: mdl });
-            const discNote = (discovered && discovered.length) ? ` · Tìm thấy ${discovered.length} mô hình khả dụng` : '';
+            const discNote = (discovered && discovered.length) ? ` · Dò thấy ${discovered.length} mô hình` : '';
             return {
               ok: true,
               code: '200',
@@ -1205,13 +1305,12 @@
           try {
             const errJson = await res.json();
             if (errJson && errJson.error && errJson.error.message) {
-              detail = String(errJson.error.message).slice(0, 140);
+              detail = String(errJson.error.message).slice(0, 130);
             }
           } catch (_) {}
 
-          triedLog.push(`${ep.name}/${mdl}:${res.status}`);
-          // Ưu tiên lưu lại lỗi có ý nghĩa nhất (429 / 403 / 401 / 400) để không bị 404 sau đè mất nguyên nhân thật!
-          if (!bestStatus || bestStatus === 404 || res.status === 429) {
+          triedLog.push(`${mdl}:${res.status}`);
+          if (!bestStatus || bestStatus === 404 || (res.status === 429 && bestStatus !== 429)) {
             bestStatus = res.status;
             bestDetail = detail;
           }
@@ -1221,7 +1320,7 @@
           }
         } catch (err) {
           if (timer) clearTimeout(timer);
-          networkErr = (err && err.name === 'AbortError') ? 'Hết thời gian chờ (12 giây)' : String((err && err.message) || err);
+          networkErr = (err && err.name === 'AbortError') ? 'Hết thời gian chờ' : String((err && err.message) || err);
           break;
         }
       }
@@ -1238,19 +1337,19 @@
     }
 
     const statusHints = {
-      400: 'Lỗi 400: Mã Key không hợp lệ hoặc bị dán thiếu/thừa ký tự. Hãy bấm Copy key lại.',
-      401: 'Lỗi 401: Mã Key sai hoặc đã bị xóa. Hãy tạo mã Key mới trên Google AI Studio.',
-      403: 'Lỗi 403: Key bị từ chối quyền truy cập hoặc chưa bật Gemini API trong dự án Google Cloud.',
-      404: 'Lỗi 404: Không tìm thấy mô hình Gemini nào đang bật cho dự án của Key này. Hãy tạo Key mới trên Google AI Studio.',
-      429: 'Lỗi 429: Tài khoản/Dự án của Key đang chạm giới hạn lượt gọi miễn phí (quota = 0 hoặc quá số lượt/phút). Đợi 1–2 phút thử lại hoặc tạo Key bằng 1 dự án/Gmail khác.'
+      400: 'Lỗi 400: Mã Key không hợp lệ hoặc bị dán thiếu/thừa ký tự.',
+      401: 'Lỗi 401: Mã Key sai hoặc đã bị xóa.',
+      403: 'Lỗi 403: Key bị từ chối quyền truy cập API.',
+      404: 'Lỗi 404: Không tìm thấy mô hình khả dụng trên dự án của Key.',
+      429: 'Lỗi 429: Google AI Studio đang đặt hạn mức miễn phí = 0 cho dự án này (xem mục Rate Limit bên trái Google AI Studio), hoặc dùng miễn phí không cần thẻ bằng mã Groq (gsk_...) tại console.groq.com/keys.'
     };
-    const baseMsg = statusHints[bestStatus] || `Lỗi HTTP ${bestStatus || 'không xác định'} khi kết nối Gemini API.`;
-    const extra = bestDetail ? ` (${bestDetail})` : (triedLog.length ? ` [${triedLog.slice(0, 3).join(', ')}]` : '');
+    const baseMsg = statusHints[bestStatus] || `Lỗi HTTP ${bestStatus || 'không xác định'} khi kết nối AI API.`;
+    const triedShort = triedLog.length ? ` [Đã thử: ${triedLog.slice(0, 5).join(', ')}]` : '';
     return {
       ok: false,
       code: String(bestStatus || 'ERR'),
       detail: bestDetail,
-      message: baseMsg + extra
+      message: baseMsg + triedShort
     };
   }
 
