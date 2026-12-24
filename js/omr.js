@@ -1529,7 +1529,8 @@
     ctx.restore();
   }
 
-  // Dò 4 góc siêu nhạy theo vùng ROI phiếu (v3.3.11: hoạt động chuẩn đồng nhất trên Webcam máy tính 16:9, iPhone iOS & Android — chụp ngay LẦN 1!)
+  // Dò 4 góc chuẩn TNmaker nâng cao (v3.3.13): bắt nhạy cả mốc sát mép điện thoại, kiểm chứng giấy phiếu thật,
+  // BẮT BUỘC khớp đủ 4/4 góc thực của phiếu mới trả về validQuad = true (không bao giờ sập tối hay chụp nhầm!)
   function extractCameraSquaresFast(gray, ii, sw, sh, offsetDiff, maxDarkGray) {
     const iw = sw + 1;
     const rad = Math.max(10, Math.round(sw * 0.055));
@@ -1548,7 +1549,7 @@
 
     const visited = new Uint8Array(sw * sh);
     const candidates = [];
-    const minSide = Math.max(4, Math.round(sw * 0.010));
+    const minSide = Math.max(4, Math.round(sw * 0.0095));
     const maxSide = Math.max(30, Math.round(sw * 0.10));
     const queue = new Int32Array(sw * sh);
 
@@ -1575,19 +1576,20 @@
         if (bw >= minSide && bw <= maxSide && bh >= minSide && bh <= maxSide) {
           const aspect = bw / bh;
           const fill = area / (bw * bh);
-          if (aspect >= 0.55 && aspect <= 1.82 && fill >= 0.46) {
+          const meanIn = sumGray / area;
+          // Mốc đen góc phải thực sự tối (meanIn <= 135) và vuông đặc
+          if (aspect >= 0.54 && aspect <= 1.85 && fill >= 0.46 && meanIn <= 135) {
             const cx = sumX / area, cy = sumY / area;
             const pad = Math.max(3, Math.round(Math.max(bw, bh) * 0.45));
-            const meanIn = sumGray / area;
             let whiteVotes = 0, ringChecks = 0;
             for (const [rx, ry] of [[cx, minY - pad], [cx, maxY + pad], [minX - pad, cy], [maxX + pad, cy]]) {
               const ix = Math.round(rx), iy = Math.round(ry);
               if (ix >= 0 && ix < sw && iy >= 0 && iy < sh) {
                 ringChecks++;
-                if (gray[iy * sw + ix] > Math.max(112, meanIn + 26)) whiteVotes++;
+                if (gray[iy * sw + ix] > Math.max(110, meanIn + 28)) whiteVotes++;
               }
             }
-            if (ringChecks >= 2 && whiteVotes >= Math.max(1, Math.ceil(ringChecks * 0.40))) {
+            if (ringChecks >= 2 && whiteVotes >= Math.max(1, Math.ceil(ringChecks * 0.45))) {
               candidates.push({ roiX: cx / sw, roiY: cy / sh, area, fill, meanIn });
             }
           }
@@ -1602,13 +1604,13 @@
     const vidW = videoEl.videoWidth, vidH = videoEl.videoHeight;
 
     const targets = boxesRel || [
-      { x0: 0.0, y0: 0.0, x1: 0.32, y1: 0.26 },
-      { x0: 0.68, y0: 0.0, x1: 1.0, y1: 0.26 },
-      { x0: 0.68, y0: 0.72, x1: 1.0, y1: 1.0 },
-      { x0: 0.0, y0: 0.72, x1: 0.32, y1: 1.0 }
+      { x0: 0.0, y0: 0.0, x1: 0.28, y1: 0.24 },
+      { x0: 0.72, y0: 0.0, x1: 1.0, y1: 0.24 },
+      { x0: 0.72, y0: 0.72, x1: 1.0, y1: 1.0 },
+      { x0: 0.0, y0: 0.72, x1: 0.28, y1: 1.0 }
     ];
 
-    // Cắt đúng vùng ROI chứa 4 khung vuông mục tiêu (+4% lề) để trên Webcam máy tính 16:9 tờ phiếu vẫn nét gấp 2.5-3x!
+    // Cắt vùng ROI chứa 4 khung sáng (+4% lề) để phóng nét 560px trên cả Webcam 16:9 máy tính lẫn điện thoại iOS/Android
     const rx0 = roiRel ? Math.max(0, roiRel.x0) : Math.max(0, Math.min(...targets.map((b) => b.x0)) - 0.04);
     const ry0 = roiRel ? Math.max(0, roiRel.y0) : Math.max(0, Math.min(...targets.map((b) => b.y0)) - 0.04);
     const rx1 = roiRel ? Math.min(1, roiRel.x1) : Math.min(1, Math.max(...targets.map((b) => b.x1)) + 0.04);
@@ -1640,23 +1642,22 @@
       for (let x = 0; x < sw; x++) { rs += gray[gOff + x]; ii[cR + x + 1] = ii[pR + x + 1] + rs; }
     }
 
-    let rawCands = extractCameraSquaresFast(gray, ii, sw, sh, 22, 150);
+    let rawCands = extractCameraSquaresFast(gray, ii, sw, sh, 22, 148);
     if (rawCands.length < 4) {
-      const p2 = extractCameraSquaresFast(gray, ii, sw, sh, 13, 178);
+      const p2 = extractCameraSquaresFast(gray, ii, sw, sh, 13, 175);
       if (p2.length > rawCands.length) rawCands = p2;
     }
 
-    // Chuyển tọa độ ứng viên từ ROI sang tọa độ tương đối (0..1) trên toàn khung video + tọa độ pixel thực trong ROI (để tính góc vuông chuẩn!)
     const cands = rawCands.map((pt) => ({
       relX: rx0 + pt.roiX * (rx1 - rx0),
       relY: ry0 + pt.roiY * (ry1 - ry0),
       pxX: pt.roiX * sw,
       pxY: pt.roiY * sh,
       area: pt.area,
-      fill: pt.fill
+      fill: pt.fill,
+      meanIn: pt.meanIn
     }));
 
-    // Mở rộng nhẹ biên mục tiêu 3% để góc chạm sát viền khung sáng vẫn bắt nhạy tức thì
     const marginX = 0.03 * Math.max(0.35, rx1 - rx0);
     const marginY = 0.03 * Math.max(0.35, ry1 - ry0);
     const pools = [[], [], [], []];
@@ -1675,11 +1676,11 @@
     const roiPxArea = sw * sh;
 
     let validQuad = false;
-    let inferred4th = false;
+    let paperVerified = false;
     let finalRel = foundRel;
     let finalPx = pools.map((p) => (p.length ? { x: p[0].pxX, y: p[0].pxY } : null));
 
-    // Chấm điểm tổ hợp 4 khung (tối đa 4^4 = 256 phép tính < 0.2ms) theo độ vuông góc & cân đối trên pixel thực của ROI!
+    // CHỈ ĐỦ ĐIỀU KIỆN KHÓA CHỤP KHI PHÁT HIỆN ĐỦ 4/4 GÓC ĐEN THẬT + BÊN TRONG LÀ GIẤY PHIẾU SÁNG THẬT!
     if (hits === 4) {
       let bestScore = -1e9, bestCombo = null;
       for (const c0 of pools[0]) {
@@ -1704,14 +1705,38 @@
               const hr = Math.hypot(qPx[2].x - qPx[1].x, qPx[2].y - qPx[1].y);
               const wSym = Math.max(wt, wb) / Math.max(1, Math.min(wt, wb));
               const hSym = Math.max(hl, hr) / Math.max(1, Math.min(hl, hr));
-              if (wSym > 1.50 || hSym > 1.50) continue;
+              if (wSym > 1.48 || hSym > 1.48) continue;
+
+              // Tỷ lệ khổ giấy dọc hợp lệ của phiếu trắc nghiệm (chống khớp nhầm vật ngang/bàn phím/tường!)
+              const avgW = (wt + wb) / 2, avgH = (hl + hr) / 2;
+              const sheetAspect = avgW / Math.max(1, avgH);
+              if (sheetAspect < 0.45 || sheetAspect > 1.05) continue;
 
               const areas = [c0.area, c1.area, c2.area, c3.area];
               const sizeCons = Math.max(...areas) / Math.max(1, Math.min(...areas));
+              if (sizeCons > 3.6) continue;
+
+              // Kiểm chứng độ sáng mặt giấy phiếu (lưới 5x5 bên trong tứ giác phải sáng hơn 4 góc đen >= +42 mức xám!)
+              const paperSamples = [];
+              for (let iu = 0.2; iu <= 0.81; iu += 0.15) {
+                for (let iv = 0.2; iv <= 0.81; iv += 0.15) {
+                  const pxI = (1 - iu) * (1 - iv) * qPx[0].x + iu * (1 - iv) * qPx[1].x + iu * iv * qPx[2].x + (1 - iu) * iv * qPx[3].x;
+                  const pyI = (1 - iu) * (1 - iv) * qPx[0].y + iu * (1 - iv) * qPx[1].y + iu * iv * qPx[2].y + (1 - iu) * iv * qPx[3].y;
+                  const ix = Math.round(pxI), iy = Math.round(pyI);
+                  if (ix >= 0 && ix < sw && iy >= 0 && iy < sh) paperSamples.push(gray[iy * sw + ix]);
+                }
+              }
+              if (paperSamples.length < 10) continue;
+              paperSamples.sort((a, b) => a - b);
+              const paperMed = paperSamples[Math.floor(paperSamples.length * 0.55)];
+              const markersMean = (c0.meanIn + c1.meanIn + c2.meanIn + c3.meanIn) / 4;
+              if (paperMed < 112 || (paperMed - markersMean) < 42) continue;
+
               const angErr = (Math.abs(angs[0] - 90) + Math.abs(angs[1] - 90) + Math.abs(angs[2] - 90) + Math.abs(angs[3] - 90)) / 90;
               const avgFill = (c0.fill + c1.fill + c2.fill + c3.fill) / 4;
+              const contrastBonus = Math.min(2.5, (paperMed - markersMean) / 55);
 
-              const score = (areaQ / roiPxArea) * 4.0 + avgFill * 2.2 - angErr * 3.0 - (wSym - 1) * 2.0 - (hSym - 1) * 2.0 - Math.log(Math.max(1, sizeCons)) * 0.8;
+              const score = (areaQ / roiPxArea) * 4.0 + avgFill * 2.0 + contrastBonus - angErr * 3.0 - (wSym - 1) * 2.0 - (hSym - 1) * 2.0 - Math.log(Math.max(1, sizeCons)) * 0.7;
               if (score > bestScore) {
                 bestScore = score;
                 bestCombo = [c0, c1, c2, c3];
@@ -1722,32 +1747,9 @@
       }
       if (bestCombo) {
         validQuad = true;
+        paperVerified = true;
         finalRel = bestCombo.map((c) => ({ x: c.relX, y: c.relY }));
         finalPx = bestCombo.map((c) => ({ x: c.pxX, y: c.pxY }));
-      }
-    } else if (hits === 3) {
-      const [tl, tr, br, bl] = finalPx;
-      const infPx = [
-        tl || { x: bl.x + (tr.x - br.x), y: bl.y + (tr.y - br.y) },
-        tr || { x: tl.x + (br.x - bl.x), y: tl.y + (br.y - bl.y) },
-        br || { x: tr.x + (bl.x - tl.x), y: tr.y + (bl.y - tl.y) },
-        bl || { x: tl.x + (br.x - tr.x), y: tl.y + (br.y - tr.y) }
-      ];
-      if (infPx.every((p) => p.x >= -sw * 0.05 && p.x <= sw * 1.05 && p.y >= -sh * 0.05 && p.y <= sh * 1.05) && isConvexQuad(infPx) && quadArea(infPx) > roiPxArea * 0.18) {
-        const angs = [
-          interiorAngleDeg(infPx[3], infPx[0], infPx[1]),
-          interiorAngleDeg(infPx[0], infPx[1], infPx[2]),
-          interiorAngleDeg(infPx[1], infPx[2], infPx[3]),
-          interiorAngleDeg(infPx[2], infPx[3], infPx[0])
-        ];
-        if (!angs.some((a) => a < 62 || a > 118)) {
-          inferred4th = true;
-          finalPx = infPx;
-          finalRel = infPx.map((p) => ({
-            x: rx0 + (p.x / sw) * (rx1 - rx0),
-            y: ry0 + (p.y / sh) * (ry1 - ry0)
-          }));
-        }
       }
     }
 
@@ -1755,8 +1757,8 @@
       foundRel: finalRel,
       hits,
       validQuad,
-      inferred4th,
-      tiltDeg: (validQuad || inferred4th) ? estimateTiltDeg(finalPx) : 0
+      paperVerified,
+      tiltDeg: validQuad ? estimateTiltDeg(finalPx) : 0
     };
   }
 

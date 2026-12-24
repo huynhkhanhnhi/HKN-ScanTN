@@ -41,6 +41,14 @@
   let camScratchCanvas = document.createElement('canvas');
   let camLastRoiRel = null;
   let camLastFoundRel = null;
+  let camRenderRaf = 0;
+  let camKeepAliveTimer = 0;
+  let camWakeLock = null;
+  let camOpenedAt = 0;
+  let camPrevQuadScreen = null;
+  let camLastLiveResult = null;
+  let camActiveDeviceId = '';
+  let camRestarting = false;
   let currentLoadedFilename = '';
   let calibAiAutoResult = null;
   let qrCamStream = null;
@@ -1939,20 +1947,51 @@
     } catch (_) {}
   }
 
+  async function acquireScreenWakeLock() {
+    try {
+      if (navigator.wakeLock && navigator.wakeLock.request && !camWakeLock) {
+        camWakeLock = await navigator.wakeLock.request('screen');
+        camWakeLock.addEventListener('release', () => { camWakeLock = null; });
+      }
+    } catch (_) {}
+  }
+
+  function releaseScreenWakeLock() {
+    if (camWakeLock) {
+      try { camWakeLock.release(); } catch (_) {}
+      camWakeLock = null;
+    }
+  }
+
   function getAdvTargetBoxesForViewport(W, H) {
-    // Chừa khoảng thoáng phía trên (~10%) để phần Họ tên & SBD đầu phiếu nằm gọn trong ảnh Camera,
-    // đồng thời mở rộng 4 ô vuông sáng góc (29% x 20%) giúp rà 1 lần khớp ngay tức thì!
-    const safeTop = Math.max(66, H * 0.10);
-    const safeBot = Math.max(94, H * 0.13);
+    // Bố cục chuẩn TNmaker nâng cao:
+    // - Trên điện thoại dọc (W < H): 4 khung sáng bám sát 2 mép trái/phải màn hình giống 100% TNmaker (26% rộng x 20% cao phiếu),
+    //   giữ khoảng thoáng trên 8% để không mất phần Họ tên / SBD đầu phiếu!
+    // - Trên máy tính / màn hình ngang (W >= H): khung A4 dọc căn giữa (tỷ lệ 0.72) để Webcam 16:9 bắt nét cực cao.
+    const isPortraitPhone = W < H;
+    const safeTop = isPortraitPhone ? Math.max(58, H * 0.075) : Math.max(66, H * 0.09);
+    const safeBot = isPortraitPhone ? Math.max(108, H * 0.145) : Math.max(104, H * 0.14);
     const availH = Math.max(240, H - safeTop - safeBot);
-    const availW = Math.max(200, W - 16);
-    let sheetW = Math.min(availW, availH * 0.74);
-    let sheetH = sheetW / 0.74;
-    if (sheetH > availH) { sheetH = availH; sheetW = sheetH * 0.74; }
-    const x0 = (W - sheetW) / 2;
-    const y0 = safeTop + (availH - sheetH) / 2;
-    const bw = Math.round(sheetW * 0.29);
-    const bh = Math.round(sheetH * 0.20);
+
+    let sheetW, sheetH, x0, y0, bw, bh;
+    if (isPortraitPhone) {
+      sheetW = W;
+      sheetH = Math.min(availH, Math.round(W * 1.48));
+      x0 = 0;
+      y0 = safeTop + Math.max(0, (availH - sheetH) * 0.35);
+      bw = Math.round(sheetW * 0.27);
+      bh = Math.round(sheetH * 0.21);
+    } else {
+      const availW = Math.max(200, W - 20);
+      sheetW = Math.min(availW, availH * 0.72);
+      sheetH = sheetW / 0.72;
+      if (sheetH > availH) { sheetH = availH; sheetW = sheetH * 0.72; }
+      x0 = (W - sheetW) / 2;
+      y0 = safeTop + (availH - sheetH) / 2;
+      bw = Math.round(sheetW * 0.29);
+      bh = Math.round(sheetH * 0.21);
+    }
+
     return {
       sheetRect: { x: x0, y: y0, w: sheetW, h: sheetH },
       boxesPx: [
@@ -1974,29 +2013,60 @@
       x0: toRelX(boxPx.x), y0: toRelY(boxPx.y),
       x1: toRelX(boxPx.x + boxPx.w), y1: toRelY(boxPx.y + boxPx.h),
       fromRelX: (rx) => offX + rx * dispW,
-      fromRelY: (ry) => offY + ry * dispH
+      fromRelY: (ry) => offY + ry * dispH,
+      dispW, dispH, offX, offY
     };
   }
 
-  function drawAdvCameraOverlay(ovCanvas, layout, liveResult) {
+  function updateCornerDotsUI(foundScreen) {
+    const wrap = $('advCamCornerDots');
+    if (!wrap) return;
+    wrap.querySelectorAll('.cam-cdot').forEach((el) => {
+      const idx = Number(el.dataset.c);
+      el.classList.toggle('hit', Boolean(foundScreen && foundScreen[idx]));
+    });
+  }
+
+  // VẼ TRỰC TIẾP VIDEO CAMERA + 4 KHUNG SÁNG KIỂU TNMAKER LÊN CÙNG 1 CANVAS TOÀN MÀN HÌNH
+  // => CHẤM DỨT 100% LỖI MÀN HÌNH ĐEN / SẬP TỐI SAU 1 GIÂY TRÊN IPHONE (iOS SAFARI) VÀ ANDROID!
+  function drawAdvCameraComposite(ovCanvas, videoEl, layout, liveResult) {
     const W = ovCanvas.width, H = ovCanvas.height;
     const ctx = ovCanvas.getContext('2d');
     ctx.clearRect(0, 0, W, H);
 
-    ctx.save();
-    ctx.fillStyle = 'rgba(7, 20, 44, 0.40)';
-    ctx.fillRect(0, 0, W, H);
-    layout.boxesPx.forEach((b) => ctx.clearRect(b.x, b.y, b.w, b.h));
+    // 1. Vẽ luồng Camera trực tiếp toàn màn hình theo chuẩn object-fit: cover
+    if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+      const vidW = videoEl.videoWidth, vidH = videoEl.videoHeight;
+      const scale = Math.max(W / vidW, H / vidH);
+      const dispW = vidW * scale, dispH = vidH * scale;
+      const offX = (W - dispW) / 2, offY = (H - dispH) / 2;
+      ctx.drawImage(videoEl, offX, offY, dispW, dispH);
+    } else {
+      ctx.fillStyle = '#0b162a';
+      ctx.fillRect(0, 0, W, H);
+    }
 
+    // 2. Phủ màng xám dịu kiểu TNmaker (rgba 34%) CHỪA TRỐNG 4 KHUNG SÁNG TUYỆT ĐỐI ở 4 góc bằng quy tắc evenodd
+    //    (Không bao giờ phủ đen đặc — toàn bộ tờ phiếu vẫn sáng rõ để giáo viên canh góc thoải mái!)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, W, H);
+    layout.boxesPx.forEach((b) => {
+      ctx.rect(b.x, b.y, b.w, b.h);
+    });
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+    ctx.fill('evenodd');
+
+    // 3. Vẽ khung viền mảnh + góc chữ L nổi bật ở 4 ô sáng (tự chuyển xanh lá khi từng góc khóa đúng ô vuông đen)
     layout.boxesPx.forEach((b, idx) => {
       const hit = liveResult && liveResult.foundScreen && liveResult.foundScreen[idx];
-      ctx.strokeStyle = hit ? '#22c55e' : '#60a5fa';
-      ctx.lineWidth = hit ? 4.2 : 2.6;
+      ctx.strokeStyle = hit ? '#22c55e' : 'rgba(255, 255, 255, 0.65)';
+      ctx.lineWidth = hit ? 3.5 : 1.6;
       ctx.strokeRect(b.x, b.y, b.w, b.h);
 
-      const len = 16;
+      const len = 18;
       ctx.strokeStyle = hit ? '#22c55e' : '#ffffff';
-      ctx.lineWidth = hit ? 4.8 : 3.2;
+      ctx.lineWidth = hit ? 5 : 3.5;
       ctx.beginPath();
       if (idx === 0) { ctx.moveTo(b.x, b.y + len); ctx.lineTo(b.x, b.y); ctx.lineTo(b.x + len, b.y); }
       if (idx === 1) { ctx.moveTo(b.x + b.w - len, b.y); ctx.lineTo(b.x + b.w, b.y); ctx.lineTo(b.x + b.w, b.y + len); }
@@ -2006,19 +2076,20 @@
 
       if (hit) {
         ctx.beginPath();
-        ctx.arc(hit.x, hit.y, 7.5, 0, Math.PI * 2);
+        ctx.arc(hit.x, hit.y, 8, 0, Math.PI * 2);
         ctx.fillStyle = '#22c55e';
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 2.4;
         ctx.stroke();
       }
     });
 
-    if (liveResult && (liveResult.validQuad || liveResult.inferred4th) && liveResult.foundScreen.every(Boolean)) {
+    // 4. Khi khóa đủ 4/4 góc thực của phiếu -> vẽ khung nối xanh lá rực rỡ
+    if (liveResult && liveResult.validQuad && liveResult.foundScreen && liveResult.foundScreen.every(Boolean)) {
       const pts = liveResult.foundScreen;
       ctx.strokeStyle = '#22c55e';
-      ctx.lineWidth = 3.2;
+      ctx.lineWidth = 3.6;
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       for (let i = 1; i < 4; i++) ctx.lineTo(pts[i].x, pts[i].y);
@@ -2030,21 +2101,67 @@
 
   function startAdvCameraLoop() {
     clearInterval(camLiveTimer);
+    clearInterval(camKeepAliveTimer);
+    cancelAnimationFrame(camRenderRaf);
     camLiveLockCount = 0;
     camLastRoiRel = null;
     camLastFoundRel = null;
+    camPrevQuadScreen = null;
+    camLastLiveResult = null;
+    camOpenedAt = Date.now();
     let camSnapping = false;
+
     const ov = $('advCamOverlay');
     const pill = $('advCamStatusPill');
     const v = $('advCamVideo');
+    const CORNER_NAMES = ['Trên-Trái', 'Trên-Phải', 'Dưới-Phải', 'Dưới-Trái'];
 
-    // Quét siêu nhạy chu kỳ 100ms (~10 FPS): cắt ROI khung phiếu nét cao trên cả Webcam 16:9 máy tính lẫn iPhone/Android!
-    // Khóa đủ 4/4 góc LẦN ĐẦU TIÊN là tự động chụp, cắt gọn vùng phiếu, nắn phẳng & chấm ngay lập tức!
-    camLiveTimer = setInterval(() => {
-      if (camSnapping || !camStream || !v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return;
+    // 1. Vòng vẽ mượt 60fps: giữ màn hình camera & 4 ô sáng luôn hiển thị sáng rõ, không bao giờ tối sụp!
+    const renderLoop = () => {
+      if (!$('advCamModal') || !$('advCamModal').classList.contains('open')) return;
       const W = ov.clientWidth || window.innerWidth;
       const H = ov.clientHeight || window.innerHeight;
-      if (ov.width !== W || ov.height !== H) { ov.width = W; ov.height = H; }
+      if (W > 0 && H > 0 && (ov.width !== W || ov.height !== H)) { ov.width = W; ov.height = H; }
+      const layout = getAdvTargetBoxesForViewport(ov.width || W, ov.height || H);
+      drawAdvCameraComposite(ov, v, layout, camLastLiveResult);
+      camRenderRaf = requestAnimationFrame(renderLoop);
+    };
+    camRenderRaf = requestAnimationFrame(renderLoop);
+
+    // 2. Bộ canh giữ luồng Video (chống iOS Low Power Mode tạm dừng video sau 1s!)
+    camKeepAliveTimer = setInterval(() => {
+      if (camSnapping || !$('advCamModal').classList.contains('open')) return;
+      if (v && camStream) {
+        const track = camStream.getVideoTracks()[0];
+        if (!track || track.readyState === 'ended') {
+          if (!camRestarting) {
+            camRestarting = true;
+            acquireCameraStream(camActiveDeviceId).then((newStream) => {
+              camRestarting = false;
+              if (!$('advCamModal').classList.contains('open')) {
+                newStream.getTracks().forEach((t) => t.stop());
+                return;
+              }
+              camStream = newStream;
+              v.srcObject = newStream;
+              v.play().catch(() => {});
+            }).catch(() => { camRestarting = false; });
+          }
+        } else if (v.paused) {
+          v.play().catch(() => {});
+        }
+      }
+      acquireScreenWakeLock();
+    }, 700);
+
+    // 3. Vòng phân tích 4 góc thực chu kỳ 110ms:
+    //    - Bỏ qua tự chụp trong 700ms đầu khi ống kính mới lấy nét (chống chụp nhầm sau 1s!)
+    //    - BẮT BUỘC nhận đủ 4/4 góc vuông đen thật của tờ phiếu + ổn định 2 nhịp (~220ms) mới đủ điều kiện dừng & chuyển bước!
+    camLiveTimer = setInterval(() => {
+      if (camSnapping || !camStream || !v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return;
+      const W = ov.width || ov.clientWidth || window.innerWidth;
+      const H = ov.height || ov.clientHeight || window.innerHeight;
+      if (!W || !H) return;
 
       const layout = getAdvTargetBoxesForViewport(W, H);
       const mappers = layout.boxesPx.map((b) => mapScreenBoxToVideoRel(b, W, H, v.videoWidth, v.videoHeight));
@@ -2056,10 +2173,9 @@
         y1: Math.min(1, sheetMap.y1 + 0.04)
       };
       camLastRoiRel = {
-        // Mở rộng lên trên thêm 16% chiều cao phiếu để luôn giữ trọn dải Họ tên & SBD phía trên 2 góc đen đầu phiếu!
-        x0: Math.max(0, sheetMap.x0 - 0.06),
+        x0: Math.max(0, sheetMap.x0 - 0.05),
         y0: Math.max(0, sheetMap.y0 - (sheetMap.y1 - sheetMap.y0) * 0.18),
-        x1: Math.min(1, sheetMap.x1 + 0.06),
+        x1: Math.min(1, sheetMap.x1 + 0.05),
         y1: Math.min(1, sheetMap.y1 + 0.06)
       };
 
@@ -2080,53 +2196,60 @@
         }
       }
 
-      drawAdvCameraOverlay(ov, layout, det ? { foundScreen, validQuad: det.validQuad, inferred4th: det.inferred4th } : null);
+      camLastLiveResult = det ? { foundScreen, validQuad: det.validQuad } : null;
+      updateCornerDotsUI(foundScreen);
 
       const autoOn = $('chkAdvCamAuto') && $('chkAdvCamAuto').checked;
+      const warmedUp = (Date.now() - camOpenedAt) >= 700;
 
-      // TRƯỜNG HỢP 1: KHỚP ĐỦ 4/4 GÓC LẦN ĐẦU TIÊN -> TỰ ĐỘNG CHỤP & NẮN PHẲNG CHẤM NGAY (KHÔNG ĐỢI LẦN 2!)
-      if (det && det.validQuad) {
+      // CHỈ ĐỦ ĐIỀU KIỆN DỪNG & CHỤP KHI KHỚP ĐÚNG 4/4 GÓC THỰC CỦA PHIẾU!
+      if (det && det.validQuad && det.hits === 4 && foundScreen.every(Boolean)) {
         camLastFoundRel = det.foundRel;
+        let isSteady = true;
+        if (camPrevQuadScreen) {
+          let maxDrift = 0;
+          for (let i = 0; i < 4; i++) {
+            const d = Math.hypot(foundScreen[i].x - camPrevQuadScreen[i].x, foundScreen[i].y - camPrevQuadScreen[i].y);
+            if (d > maxDrift) maxDrift = d;
+          }
+          isSteady = maxDrift <= 28;
+        }
+        camPrevQuadScreen = foundScreen.map((p) => ({ x: p.x, y: p.y }));
+
+        if (warmedUp && isSteady) camLiveLockCount++;
+        else camLiveLockCount = 1;
+
         pill.classList.add('locked');
         pill.textContent = autoOn
-          ? `✓ Khớp 4/4 góc — Đang tự chụp & nắn phẳng ngay!`
-          : `✓ Đã khóa đủ 4/4 góc! Bấm 📸 để chụp ngay`;
+          ? (camLiveLockCount >= 2 ? '✓ Khớp chuẩn 4/4 góc — Đang chụp & nắn phẳng!' : '✓ Đã khớp 4/4 góc — Giữ yên 0.1s...')
+          : '✓ Khớp đủ 4/4 góc phiếu! Bấm 📸 để chụp ngay';
 
-        if (autoOn) {
+        if (autoOn && warmedUp && camLiveLockCount >= 2) {
           camSnapping = true;
-          clearInterval(camLiveTimer);
-          camLiveTimer = 0;
+          clearInterval(camLiveTimer); camLiveTimer = 0;
+          clearInterval(camKeepAliveTimer); camKeepAliveTimer = 0;
           const stage = $('advCamModal').querySelector('.adv-cam-stage');
           if (stage) { stage.classList.remove('snap-flash'); void stage.offsetWidth; stage.classList.add('snap-flash'); }
           playSnapBeep();
-          setTimeout(() => captureFromAdvCameraAndGrade(), 45);
-          return;
-        }
-      } else if (det && det.inferred4th) {
-        camLastFoundRel = det.foundRel;
-        camLiveLockCount++;
-        pill.classList.add('locked');
-        pill.textContent = autoOn
-          ? `✓ Khớp 3/4 góc + tự định vị góc 4 — Tự chụp ngay...`
-          : `✓ Định vị xong 4 góc! Bấm 📸 để chụp`;
-        if (autoOn && camLiveLockCount >= 2) {
-          camSnapping = true;
-          clearInterval(camLiveTimer);
-          camLiveTimer = 0;
-          playSnapBeep();
-          setTimeout(() => captureFromAdvCameraAndGrade(), 45);
+          setTimeout(() => captureFromAdvCameraAndGrade(), 50);
           return;
         }
       } else {
         camLastFoundRel = null;
+        camPrevQuadScreen = null;
         camLiveLockCount = 0;
         pill.classList.remove('locked');
         const h = det ? det.hits : 0;
-        pill.textContent = h > 0
-          ? `Đã thấy ${h}/4 góc đen — Rà nhẹ vào 4 ô sáng để tự chụp ngay`
-          : 'Rà 4 ô vuông đen ở 4 góc phiếu vào 4 khung sáng';
+        if (h === 3) {
+          const missIdx = foundScreen.findIndex((p) => !p);
+          pill.textContent = `Đã khớp 3/4 góc — Đưa góc ${CORNER_NAMES[missIdx] || 'còn lại'} vào ô sáng`;
+        } else if (h > 0) {
+          pill.textContent = `Đã khớp ${h}/4 góc — Canh đủ 4 ô vuông đen vào 4 khung sáng`;
+        } else {
+          pill.textContent = 'Đưa 4 ô vuông đen ở 4 góc phiếu vào 4 khung sáng';
+        }
       }
-    }, 100);
+    }, 110);
   }
 
   function captureFromAdvCameraAndGrade() {
@@ -2137,8 +2260,6 @@
     }
     const vidW = v.videoWidth, vidH = v.videoHeight;
 
-    // Cắt gọn theo vùng phiếu (ROI) khi chụp từ Webcam máy tính 16:9 hoặc điện thoại:
-    // Loại bỏ nền bàn/sàn thừa, tránh xoay nhầm ngang 90° và giúp nắn phẳng 4 góc nét chuẩn 100%!
     let sx = 0, sy = 0, sW = vidW, sH = vidH;
     if (camLastRoiRel && (camLastRoiRel.x1 - camLastRoiRel.x0) >= 0.20 && (camLastRoiRel.y1 - camLastRoiRel.y0) >= 0.35) {
       sx = Math.max(0, Math.floor(camLastRoiRel.x0 * vidW));
@@ -2161,7 +2282,7 @@
     prefetchGeneration++; prefetchInProgress.clear(); batchFiles = []; batchCache = []; updateBatchBar();
     loadImageIntoScanner(snap, { filename: 'Camera_' + Date.now() + '.jpg', openAdvPopup: true });
     snap.width = 0; snap.height = 0;
-    toast('✓ Đã tự chụp ngay lần 1, nắn phẳng cân đối & chấm xong!');
+    toast('✓ Đã khóa chuẩn 4/4 góc phiếu, tự nắn phẳng & chấm xong!');
   }
 
   async function populateCameraList(activeId = '') {
@@ -2222,32 +2343,38 @@
       return;
     }
 
-    // BẮT BUỘC CHO iPHONE (iOS Safari): HIỂN THỊ MODAL TRƯỚC KHI GỌI video.play()
-    // để ngăn iOS đẩy video sang trình phát toàn màn hình đen (AVPlayer / TRỰC TIẾP)!
-    $('advCamModal').classList.add('open');
+    camActiveDeviceId = deviceId || '';
+    const modal = $('advCamModal');
+    modal.style.transform = '';
+    modal.style.opacity = '';
+    modal.classList.remove('swiping');
+    modal.classList.add('open');
     if ($('chkAdvCamAuto')) $('chkAdvCamAuto').checked = state.autoCapture !== false;
     if ($('advCamStatusPill')) {
       $('advCamStatusPill').classList.remove('locked');
       $('advCamStatusPill').textContent = 'Đang khởi động Camera 4 góc...';
     }
+    updateCornerDotsUI(null);
+    acquireScreenWakeLock();
+
+    // Chuẩn bị trước phần tử video nội tuyến ngay trong thao tác chạm của người dùng (quan trọng trên iOS Safari!)
+    const v = $('advCamVideo');
+    v.setAttribute('playsinline', '');
+    v.setAttribute('webkit-playsinline', '');
+    v.setAttribute('muted', '');
+    v.setAttribute('autoplay', '');
+    v.setAttribute('disablepictureinpicture', '');
+    v.playsInline = true;
+    v.muted = true;
+    v.defaultMuted = true;
+    v.autoplay = true;
+    v.controls = false;
+    v.disablePictureInPicture = true;
 
     try {
       camStream = await acquireCameraStream(deviceId);
-      const v = $('advCamVideo');
-      v.setAttribute('playsinline', '');
-      v.setAttribute('webkit-playsinline', '');
-      v.setAttribute('muted', '');
-      v.setAttribute('autoplay', '');
-      v.setAttribute('disablepictureinpicture', '');
-      v.playsInline = true;
-      v.muted = true;
-      v.defaultMuted = true;
-      v.autoplay = true;
-      v.controls = false;
-      v.disablePictureInPicture = true;
       v.srcObject = camStream;
 
-      // Đợi iOS/Android nạp xong kích thước khung hình video thực trước khi phát
       if (v.readyState < 1) {
         await new Promise((resolve) => {
           const done = () => { v.removeEventListener('loadedmetadata', done); resolve(); };
@@ -2258,7 +2385,6 @@
 
       try { await v.play(); } catch (_) {}
 
-      // Nếu iOS vô tình đẩy vào fullscreen thì thoát ngay
       if (v.webkitDisplayingFullscreen && typeof v.webkitExitFullscreen === 'function') {
         try { v.webkitExitFullscreen(); } catch (_) {}
       }
@@ -2267,7 +2393,10 @@
       camTorchOn = false;
       const caps = (track && track.getCapabilities) ? track.getCapabilities() : {};
       if ($('btnAdvCamFlash')) $('btnAdvCamFlash').style.display = caps.torch ? 'inline-flex' : 'none';
-      await populateCameraList(track && track.getSettings ? track.getSettings().deviceId : deviceId);
+      if (track && track.getSettings && track.getSettings().deviceId) {
+        camActiveDeviceId = track.getSettings().deviceId;
+      }
+      populateCameraList(camActiveDeviceId).catch(() => {});
       startAdvCameraLoop();
     } catch (err) {
       stopCamera();
@@ -2293,14 +2422,109 @@
   function stopCamera() {
     clearInterval(camLiveTimer);
     camLiveTimer = 0;
+    clearInterval(camKeepAliveTimer);
+    camKeepAliveTimer = 0;
+    cancelAnimationFrame(camRenderRaf);
+    camRenderRaf = 0;
     camLiveLockCount = 0;
     camTorchOn = false;
+    camLastLiveResult = null;
+    camPrevQuadScreen = null;
+    camRestarting = false;
+    releaseScreenWakeLock();
     if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; }
-    if ($('advCamModal')) $('advCamModal').classList.remove('open');
+    if ($('advCamModal')) {
+      $('advCamModal').classList.remove('open', 'swiping');
+      $('advCamModal').style.transform = '';
+      $('advCamModal').style.opacity = '';
+    }
+    if ($('advCamSwipeHint')) {
+      $('advCamSwipeHint').classList.remove('show', 'ready');
+    }
     if ($('advCamVideo')) {
       try { $('advCamVideo').pause(); } catch (_) {}
       $('advCamVideo').srcObject = null;
     }
+  }
+
+  // CỬ CHỈ VUỐT NGANG ĐỂ THOÁT CAMERA (GIỐNG TNMAKER — HOẠT ĐỘNG MƯỢT TRÊN CẢ iOS, ANDROID & MÁY TÍNH!)
+  function attachHorizontalSwipeToClose(modalEl, onClose, hintEl) {
+    if (!modalEl) return;
+    let startX = 0, startY = 0, startT = 0, curDx = 0, dragging = false, decided = false;
+
+    const isInteractive = (target) => Boolean(target && target.closest && target.closest('button, input, select, label, a, textarea'));
+
+    const onStart = (x, y, target) => {
+      if (!modalEl.classList.contains('open') || isInteractive(target)) return;
+      startX = x; startY = y; startT = Date.now(); curDx = 0;
+      dragging = true; decided = false;
+    };
+
+    const onMove = (x, y, ev) => {
+      if (!dragging) return;
+      const dx = x - startX, dy = y - startY;
+      if (!decided) {
+        if (Math.hypot(dx, dy) < 12) return;
+        if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+          decided = true;
+          modalEl.classList.add('swiping');
+        } else {
+          dragging = false;
+          return;
+        }
+      }
+      if (ev && ev.cancelable) ev.preventDefault();
+      curDx = dx;
+      const w = modalEl.clientWidth || window.innerWidth || 390;
+      modalEl.style.transform = `translateX(${dx}px)`;
+      modalEl.style.opacity = String(Math.max(0.35, 1 - Math.abs(dx) / (w * 1.15)));
+      if (hintEl) {
+        hintEl.classList.add('show');
+        const ready = Math.abs(dx) >= 82;
+        hintEl.classList.toggle('ready', ready);
+        hintEl.textContent = ready ? '✓ Thả tay để thoát' : (dx > 0 ? '→ Vuốt ngang để thoát' : '← Vuốt ngang để thoát');
+      }
+    };
+
+    const onEnd = () => {
+      if (!dragging) return;
+      dragging = false;
+      modalEl.classList.remove('swiping');
+      if (hintEl) hintEl.classList.remove('show', 'ready');
+      if (!decided) return;
+
+      const dt = Math.max(1, Date.now() - startT);
+      const velocity = Math.abs(curDx) / dt;
+      const shouldExit = Math.abs(curDx) >= 82 || (Math.abs(curDx) >= 48 && velocity >= 0.48);
+
+      if (shouldExit) {
+        const dir = curDx >= 0 ? '100%' : '-100%';
+        modalEl.style.transform = `translateX(${dir})`;
+        modalEl.style.opacity = '0';
+        setTimeout(() => {
+          modalEl.style.transform = '';
+          modalEl.style.opacity = '';
+          onClose();
+        }, 180);
+      } else {
+        modalEl.style.transform = '';
+        modalEl.style.opacity = '';
+      }
+    };
+
+    modalEl.addEventListener('touchstart', (e) => {
+      if (e.touches && e.touches.length === 1) onStart(e.touches[0].clientX, e.touches[0].clientY, e.target);
+    }, { passive: true });
+    modalEl.addEventListener('touchmove', (e) => {
+      if (e.touches && e.touches.length === 1) onMove(e.touches[0].clientX, e.touches[0].clientY, e);
+    }, { passive: false });
+    modalEl.addEventListener('touchend', onEnd, { passive: true });
+    modalEl.addEventListener('touchcancel', onEnd, { passive: true });
+
+    // Hỗ trợ kéo chuột ngang trên máy tính để thoát tương tự
+    modalEl.addEventListener('mousedown', (e) => { if (e.button === 0) onStart(e.clientX, e.clientY, e.target); });
+    window.addEventListener('mousemove', (e) => { if (dragging) onMove(e.clientX, e.clientY, e); });
+    window.addEventListener('mouseup', () => { if (dragging) onEnd(); });
   }
 
   async function loadImageElementFromBlob(file) {
@@ -2415,6 +2639,15 @@
 
     // Camera 4 góc toàn màn hình (HKN-ScanTN)
     $('btnCloseAdvCam').addEventListener('click', stopCamera);
+    attachHorizontalSwipeToClose($('advCamModal'), stopCamera, $('advCamSwipeHint'));
+    attachHorizontalSwipeToClose($('advResultModal'), closeAdvResultModal, null);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && $('advCamModal') && $('advCamModal').classList.contains('open')) {
+        acquireScreenWakeLock();
+        const v = $('advCamVideo');
+        if (v && v.paused && camStream) v.play().catch(() => {});
+      }
+    });
     $('btnAdvCamSnap').addEventListener('click', captureFromAdvCameraAndGrade);
     $('chkAdvCamAuto').addEventListener('change', () => { state.autoCapture = $('chkAdvCamAuto').checked; persist(); });
     $('advCamSelect').addEventListener('change', () => startCamera($('advCamSelect').value));
