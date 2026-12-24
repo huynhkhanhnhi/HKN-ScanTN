@@ -400,3 +400,13 @@ body.dark .key-test-status.ok { color: #86efac; }
   .adv-cam-controls-row { justify-content: space-between; gap: 8px; }
   .adv-cam-swipe-tip { font-size: 0.7rem; }
 }
+
+/* === v3.3.14 In-App Browser Safari Banner & 5-Layer Camera Quality Hold Progress === */
+.inapp-browser-banner { background: #fff7ed; border-bottom: 1.5px solid #fb923c; color: #9a3412; padding: 9px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 0.82rem; line-height: 1.38; z-index: 45; }
+body.dark .inapp-browser-banner { background: #3b1f0b; border-color: #c2410c; color: #fed7aa; }
+.inapp-browser-text { flex: 1 1 240px; }
+.inapp-browser-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.adv-cam-pill.warn { background: rgba(217, 119, 6, 0.94); border-color: #fde68a; }
+.adv-cam-hold-bar { width: 140px; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.22); overflow: hidden; opacity: 0; transition: opacity 0.14s; }
+.adv-cam-hold-bar.show { opacity: 1; }
+.adv-cam-hold-fill { width: 0%; height: 100%; background: linear-gradient(90deg, #4ade80, #22c55e); border-radius: 999px; transition: width 0.1s linear; }
