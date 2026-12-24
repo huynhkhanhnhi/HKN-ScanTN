@@ -235,15 +235,15 @@ tr:hover td { background: var(--primary-soft); }
 .adv-cam-modal { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; background: #07111f; z-index: 320; display: none; flex-direction: column; overflow: hidden; -webkit-user-select: none; user-select: none; }
 .adv-cam-modal.open { display: flex; }
 .adv-cam-stage { position: relative; flex: 1; width: 100%; height: 100%; overflow: hidden; background: #000; }
-#advCamVideo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; background: #000; }
+#advCamVideo { position: fixed; top: 0; left: 0; width: 2px; height: 2px; opacity: 0.01; pointer-events: none; z-index: -1; }
 #advCamVideo::-webkit-media-controls, #advCamVideo::-webkit-media-controls-enclosure, #cameraVideo::-webkit-media-controls, #qrCamVideo::-webkit-media-controls { display: none !important; opacity: 0 !important; }
-#advCamOverlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+#advCamOverlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; display: block; }
 .adv-cam-topbar { position: absolute; top: 0; left: 0; right: 0; z-index: 12; padding: max(12px, env(safe-area-inset-top)) 14px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: linear-gradient(180deg, rgba(10,32,70,0.82) 0%, rgba(10,32,70,0) 100%); }
 .adv-cam-pill { background: rgba(21, 88, 176, 0.90); color: #fff; padding: 6px 14px; border-radius: 999px; font-size: 0.82rem; font-weight: 700; border: 1px solid rgba(255,255,255,0.32); text-align: center; }
 .adv-cam-pill.locked { background: rgba(22, 163, 74, 0.95); border-color: #bbf7d0; }
 .adv-cam-btn { background: rgba(15, 38, 76, 0.82); color: #fff; border: 1px solid rgba(255,255,255,0.30); border-radius: 999px; height: 40px; padding: 0 14px; font-size: 0.86rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
 .adv-cam-btn:hover { background: rgba(21, 88, 176, 0.95); }
-.adv-cam-bottombar { position: absolute; bottom: 0; left: 0; right: 0; z-index: 12; padding: 14px 18px max(18px, env(safe-area-inset-bottom)); display: flex; align-items: center; justify-content: space-between; gap: 12px; background: linear-gradient(0deg, rgba(10,32,70,0.86) 0%, rgba(10,32,70,0) 100%); }
+.adv-cam-bottombar { position: absolute; bottom: 0; left: 0; right: 0; z-index: 12; padding: 10px 16px max(14px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: stretch; gap: 6px; background: linear-gradient(0deg, rgba(10,32,70,0.88) 0%, rgba(10,32,70,0) 100%); }
 .adv-shutter-btn { width: 68px; height: 68px; border-radius: 50%; border: 4px solid #fff; background: linear-gradient(145deg, #257bf0, #1558b0); color: #fff; font-size: 1.5rem; cursor: pointer; box-shadow: 0 6px 20px rgba(21,88,176,0.55); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .adv-shutter-btn:active { transform: scale(0.93); }
 
@@ -379,4 +379,24 @@ body.dark .key-test-status.ok { color: #86efac; }
   .gemini-key-row { flex-direction: column; }
   .gemini-key-actions { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
   .gemini-key-actions .btn { width: 100%; }
+}
+
+/* === v3.3.13 TNmaker-Class Live Canvas Camera, 4-Corner Dots & Horizontal Swipe-to-Exit === */
+.adv-cam-modal { will-change: transform, opacity; transition: transform 0.2s ease-out, opacity 0.2s ease-out; touch-action: pan-y; }
+.adv-cam-modal.swiping { transition: none !important; }
+.adv-cam-status-wrap { display: flex; flex-direction: column; align-items: center; gap: 5px; flex: 1; min-width: 0; }
+.adv-cam-corner-dots { display: inline-flex; align-items: center; gap: 6px; background: rgba(7, 20, 44, 0.72); padding: 3px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.22); }
+.cam-cdot { font-size: 0.68rem; font-weight: 800; color: rgba(255,255,255,0.72); padding: 1px 6px; border-radius: 999px; background: rgba(255,255,255,0.12); transition: background 0.12s, color 0.12s; }
+.cam-cdot.hit { background: #22c55e; color: #fff; box-shadow: 0 0 8px rgba(34, 197, 94, 0.75); }
+.adv-cam-controls-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; }
+.adv-cam-swipe-tip { text-align: center; font-size: 0.73rem; font-weight: 700; color: rgba(255, 255, 255, 0.88); text-shadow: 0 1px 3px rgba(0,0,0,0.8); letter-spacing: 0.2px; }
+.adv-cam-swipe-hint { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) scale(0.92); z-index: 30; background: rgba(15, 23, 42, 0.88); color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 0.92rem; font-weight: 800; border: 2px solid rgba(255,255,255,0.35); opacity: 0; pointer-events: none; transition: opacity 0.12s, transform 0.12s, background 0.12s; white-space: nowrap; }
+.adv-cam-swipe-hint.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+.adv-cam-swipe-hint.ready { background: rgba(220, 38, 38, 0.92); border-color: #fecaca; }
+.adv-result-modal { will-change: transform, opacity; transition: transform 0.2s ease-out, opacity 0.2s ease-out; }
+.adv-result-modal.swiping { transition: none !important; }
+@media (max-width: 640px) {
+  .adv-cam-status-wrap { order: 3; width: 100%; }
+  .adv-cam-controls-row { justify-content: space-between; gap: 8px; }
+  .adv-cam-swipe-tip { font-size: 0.7rem; }
 }
