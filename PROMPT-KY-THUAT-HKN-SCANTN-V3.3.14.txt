@@ -1,0 +1,266 @@
+======================================================================
+PROMPT KỸ THUẬT CHUẨN & ĐẶC TẢ KIẾN TRÚC PHẦN MỀM HKN-ScanTN v3.3.14
+Tác giả: Huỳnh Khánh Nhi | Kho GitHub: github.com/huynhkhanhnhi/HKN-ScanTN
+Thương hiệu & Giao diện độc quyền: HKN-ScanTN (Tông màu Xanh dương)
+======================================================================
+
+[VAI TRÒ & CHUẨN CHẤT LƯỢNG]
+Bạn là Kiến trúc sư Phần mềm Thị giác Máy tính (OMR / OCR) và Kỹ sư Kiểm định chất lượng 20 năm kinh nghiệm trong ngành giáo dục. Xây dựng/nâng cấp ứng dụng HKN-ScanTN (Web/PWA + Windows .msi) hoàn toàn bằng Vanilla JS ES6+, HTML5 Canvas, IndexedDB, PDF.js và Tesseract.js, hoạt động trơn tru trên cả GitHub Pages (HTTPS) lẫn kiểm thử cục bộ (file://).
+
+[1. TỰ ĐỘNG NẮN THẲNG & KHÓA ĐÚNG 4 GÓC ĐEN (NGHIÊNG TRÁI/PHẢI/TRÊN/DƯỚI)]
+- Thuật toán detectCornerMarkers() bắt buộc:
+  * Lọc điểm ảnh tối ít bão hòa màu (bỏ nét bút màu/chú thích), tách riêng tầng ô vuông đen LỚN nhất (area >= 0.45 * refArea, solidity >= 0.54) để không bao giờ nhảy nhầm lên chữ tiêu đề đầu phiếu hay chấm mốc nhỏ ở giữa phiếu.
+  * Dùng cực trị đường chéo (x+y, x-y) để hỗ trợ phiếu nghiêng mạnh tới ±35°.
+  * Kiểm tra 4 góc trong của tứ giác phải nằm trong [64° .. 116°], độ cân đối cạnh <= 1.42 và đồng đều kích thước 4 ô vuông <= 2.8.
+- Thuật toán autoOrientAndDetectCorners() tự động xoay 90° nếu phiếu chụp ngang, tự lật 180° nếu phiếu ngược đầu, và chạy kiểm chứng đa giả thuyết (Multi-Hypothesis) so sánh độ khớp vòng tròn để chọn đúng bộ 4 góc chuẩn nhất.
+- Ngay khi nạp ảnh/PDF, tự động nắn phẳng phối cảnh (scanViewMode = 'flat') và hiển thị kết quả khớp tâm 100% — KHÔNG bắt giáo viên phải bấm nắn thẳng hay kéo tay 4 góc.
+
+[2. NÂNG CẤP AI OCR ĐỌC CHÍNH XÁC THÔNG TIN HỌC VIÊN (KHÔNG DÍNH TÊN NGƯỜI CŨ)]
+- Luôn cắt vùng đầu TOÀN TRANG trực tiếp từ sourceCanvas đã xoay thẳng theo góc nghiêng (bao trọn phần phía trên 4 góc đen chứa dòng "Họ và tên", "Số báo danh", "Lớp").
+- Lọc bỏ toàn bộ cụm từ in sẵn trên phiếu (Trường Trung cấp, Công nghệ và Du lịch, Giấy làm bài kiểm tra, Thí sinh lưu ý, Giám khảo...) trước khi so khớp danh sách lớp.
+- Hỗ trợ khớp SBD chính xác, khớp bỏ số 0 đầu, và khớp 3-5 chữ số đuôi duy nhất trong lớp (VD: viết tay "1024" -> tự khớp "25TQTUDHOA1024").
+- So khớp tên tiếng Việt nghiêm ngặt: bắt buộc khớp đúng tên gọi (từ cuối) >= 0.80, tổng điểm >= 0.78 và cách biệt >= 0.07 so với ứng viên thứ 2; tuyệt đối không gán bừa tên học viên khác nếu chữ mờ.
+- Sử dụng currentScanToken (tăng dần mỗi lần đổi phiếu) để hủy mọi luồng OCR bất đồng bộ cũ và xóa trắng ô tên/SBD trước khi nạp phiếu mới, chấm dứt 100% lỗi dính tên giữa các tờ 1, 2, 3, 4.
+
+[3. BẢO LƯU NGUYÊN TRẠNG KHI BẤM "BỎ QUA" VÀ QUAY LẠI "TRƯỚC"]
+- Duy trì bộ nhớ đệm hàng đợi batchCache song song với batchFiles.
+- Trước khi rời tờ hiện tại (Bỏ qua, Trước, Lưu & Tờ tiếp) và mỗi khi chỉnh góc/sửa đáp án/sửa tên/xoay ảnh, gọi saveBatchSnapshot() lưu bản sao sourceCanvas, 4 góc, chế độ nắn phẳng, đáp án, điểm số, Họ tên/SBD/Lớp, trạng thái đã lưu.
+- Khi quay lại tờ đã chấm/chỉnh bằng restoreBatchSnapshot(), phục hồi tức thì đúng trạng thái đang làm dở (không reset về ban đầu) và hiển thị nhãn trạng thái trên thanh hàng đợi.
+
+[4. MẪU PHIẾU & CHẾ ĐỘ PHIẾU MẶC ĐỊNH]
+- Mẫu tích hợp thứ 5 đặt tên chính xác: "Mẫu Trung Cấp Công nghệ và Du Lịch" (tự động chuyển đổi tên cũ "MAU GIAY LAM BAI TRUNG CAP NGHE" nếu đã lưu trước đó).
+- Mặc định 100% tất cả các bài thi và mẫu phiếu sử dụng chế độ "Phiếu đầy đủ" (sheetMode = 'full'); chỉ chuyển sang "Phiếu cắt phách" (sheetMode = 'cut') khi giáo viên chủ động chọn trong hộp chọn chế độ phiếu.
+
+[5. GIAO DIỆN "XEM NÂNG CAO" XANH DƯƠNG & CHUẨN ĐÓNG GÓI GITHUB]
+- Nút "👁 Xem nâng cao" và màn hình toàn cảnh #advResultModal dùng tông xanh dương đồng bộ (#124c98 -> #1a73e8), không dùng màu cam hay nhãn hiệu phần mềm thương mại khác.
+- Chống màn hình đen: luôn vẽ ảnh gốc trước khi phân tích; vẫn hiển thị đầy đủ phiếu ngay cả khi chưa nạp đáp án.
+- Lưu trữ lai IndexedDB + localStorage; sw.js v3.3.14 (Network-First); kiểm định tự động 100% JSON/YAML/JS/DOM ID/UTF-8 không BOM; workflow build-msi.yml dùng shell: bash + Node.js.
+
+
+======================================================================
+[6. BỔ SUNG CHUYÊN SÂU v3.3.14 — SAO CHÉP MỰC VIẾT TAY HỌ TÊN & MÃ SV TỪ PHIẾU GỐC]
+(Kế thừa toàn vẹn 100% các mục [1]..[5] ở trên, KHÔNG làm thay đổi hay sai lệch chức năng cũ)
+======================================================================
+
+- CHỐNG ĐỌC NHẦM SBD ẢO TỪ CHỮ IN SẴN (`js/omr.js`):
+  * Nâng cấp kiểm chứng lưới SBD bằng hàm `isTruePrintedCircle()` (yêu cầu đối xứng vòng tròn thực >= 5/8 hướng tối và mật độ >= 58% ô trong vùng SBD), đồng thời bỏ qua lưới tô tròn SBD với mẫu không có bảng tô SBD (`Mẫu Trung Cấp Công nghệ và Du Lịch`). Chấm dứt 100% lỗi đọc nhầm chữ "Thí sinh lưu ý" thành SBD ảo (như `6666666` -> `Trần Thị Nở`).
+
+- KỸ THUẬT CÂN BẰNG TRẮNG & TÁCH MỰC BÚT BI / MÀU MỰC KHÁC MỰC IN ĐEN (`js/ai-ocr.js`):
+  * Trong `prepareTopHeaderCanvases()`: xoay thẳng ảnh gốc theo góc nghiêng 4 mốc đen, cắt tập trung đúng dải đầu trang phía trên đường kéo cắt.
+  * Ước lượng màu nền giấy (phân vị 78% R/G/B) và cân bằng trắng về chuẩn giấy trắng, sau đó tách riêng lớp nét bút viết tay có sắc độ khác mực in đen (`chroma >= 24` hoặc `wbB - wbR >= 15`) để loại bỏ hoàn toàn chữ in đen (`GIẤY LÀM BÀI KIỂM TRA`, dấu chấm `.......`) đè lên nét viết tay.
+  * Cắt 2 vùng mục tiêu chuyên biệt trên dải đầu trang:
+    1. Vùng [1] — **Họ và tên** (`x: 17%..57%, y: 14%..64%`): đọc nội dung viết bằng bút bi hoặc màu mực khác mực in đen (VD: `Bùi Huy Hoàng`, `Võ Phạm Anh Thư`).
+    2. Vùng [2] — **Mã sinh viên / Số báo danh** (`x: 57%..75%, y: 14%..64%`, nằm giữa `Số báo danh` và `Lớp`): đọc chính xác số/mã sinh viên viết bằng mực khác mực in đen (VD: `1003`, `1010`), tuyệt đối không lấy nhầm mã lớp ở mục `Lớp:` điền sang Mã SV.
+
+- QUY TẮC SAO CHÉP NGUYÊN VĂN SANG BẢNG KẾT QUẢ & TỰ ĐỘNG LƯU LỊCH SỬ (`js/ai-ocr.js`, `js/app.js`):
+  * Sao chép trực tiếp đúng nội dung từ phiếu gốc vào 2 ô đích trong mục **Kết quả & Lưu Lịch sử Chấm**:
+    1. Ô **Họ và tên học viên** (`#scanStudentName`): `[Nội dung tên sao chép đúng với phiếu gốc]`.
+    2. Ô **Số báo danh / Mã SV** (`#scanStudentId`): `[Nội dung Mã SV sao chép chính xác từ phiếu gốc]`.
+  * Nếu trên phiếu gốc có ghi Họ tên khớp chắc chắn với Danh sách lớp giáo viên đã tạo:
+    - Khi phiếu gốc **bỏ trống** ô Số báo danh -> tự động lấy đúng Mã SV của chính học viên đó từ Danh sách lớp điền vào `#scanStudentId`.
+    - Khi phiếu gốc **có ghi** Mã SV/SBD khớp danh sách lớp -> chuẩn hóa chính tả Họ tên và Mã SV đầy đủ (chỉ áp dụng khi tên không mâu thuẫn, tuyệt đối không gán nhầm người khác).
+  * Hiển thị khung đối chiếu nhanh `#scanHeaderStripBox` (ảnh cắt phần đầu phiếu gốc, bấm phóng to) + gợi ý 2 chiều `#rosterIdList` / `#rosterNameList` ngay trên 2 ô đích, tự bảo lưu trong `batchCache` khi bấm `Bỏ qua`, để giáo viên chỉ cần bấm **Lưu vào Lịch sử** là lưu chính xác 100%.
+
+
+======================================================================
+[7. NÂNG CẤP HOÀN THIỆN v3.3.14 — AI TỰ ĐỘNG SAO CHÉP 100% + ĐỒNG NHẤT DESKTOP & MOBILE]
+(Kế thừa toàn vẹn 100% các mục [1]..[6], tuyệt đối không ảnh hưởng cấu trúc cũ)
+======================================================================
+
+- TỰ ĐỘNG HÓA HOÀN TOÀN SAO CHÉP HỌ TÊN & MÃ SV NGAY KHI ĐƯA PHIẾU LÊN (`js/app.js`, `js/ai-ocr.js`):
+  * Ngay khoảnh khắc giáo viên đưa phiếu lên (Camera 4 góc, tải 1 ảnh, tải nhiều ảnh, PDF nhiều trang hoặc chuyển tờ), AI tự động kích hoạt (`triggerAutoAiHeaderOcr`) mà giáo viên KHÔNG cần nhập tay hay bấm nút sao chép.
+  * Hiển thị trực quan trạng thái AI đang chạy (`.ai-copying` viền xanh nhấp nháy + dòng chữ `⏳ AI đang tự sao chép...`) và nhấp nháy xanh lá (`.ai-copied-ok`) ngay khi hoàn tất điền chính xác **Họ và tên** (VD: `Bùi Huy Hoàng`) vào `#scanStudentName` và **Mã sinh viên** (VD: `1003` hoặc mã đầy đủ từ DS lớp) vào `#scanStudentId`.
+  * Cơ chế chờ đồng bộ an toàn khi lưu (`ensureAiOcrReadyBeforeSave`): nếu giáo viên bấm `💾 Lưu vào Lịch sử` hoặc `💾 Lưu & Tờ tiếp ▶` trong lúc AI đang sao chép, hệ thống tự động chờ AI điền xong rồi mới lưu — đảm bảo 100% bản ghi lịch sử có đủ tên và mã SV của đúng tờ phiếu đó.
+  * Cờ `ocrDone` trong `batchCache` chỉ đánh dấu hoàn tất sau khi AI đọc xong; nếu quay lại tờ đã bấm `Bỏ qua` mà chưa kịp đọc xong, AI tự động chạy tiếp.
+  * Bổ sung làm dày nét bút bi 1px trên lớp tách mực (`penInkCanvas`), sửa lỗi nhầm ký tự số bút bi (`l/I -> 1`, `O -> 0`) trong ô SBD, và chuỗi dự phòng đa mô hình Gemini Vision (`gemini-2.5-flash` -> `gemini-2.0-flash` -> `gemini-1.5-flash`).
+
+- ĐỒNG NHẤT DỮ LIỆU & GIAO DIỆN TỐI ƯU TRÊN CẢ MÁY TÍNH VÀ ĐIỆN THOẠI (`css/style.css`, `index.html`, `js/storage.js`):
+  * Đồng nhất 100% cấu trúc dữ liệu (`IndexedDB HKN_ScanTN_DB_v31` + `localStorage hkn_scantn_state_v3` + sao lưu/nhận `.json`) giữa Web máy tính, Web/PWA điện thoại và bản cài Windows `HKN-ScanTN.msi`.
+  * Tối ưu bố cục di động (`<= 768px` và `<= 640px`): thanh tiêu đề gọn không cắt chữ, phím chức năng đạt chuẩn chạm >= 40px tự xuống dòng đều 2 cột không bao giờ bị che khuất, 3 ô `Số báo danh / Mã SV`, `Họ và tên học viên`, `Tên lớp` xếp rộng hiển thị trọn vẹn họ tên dài (cỡ chữ 16px chống tự phóng to trên Safari iPhone), và chừa khoảng an toàn `env(safe-area-inset-bottom)` không bị thanh điều hướng điện thoại che nút.
+
+
+======================================================================
+[8. NÂNG CẤP CHUYÊN SÂU v3.3.14 — CHỐNG CHỮ RÁC, ÁNH XẠ KHÉP KÍN & CHẠY SONG SONG]
+(Kế thừa toàn vẹn 100% các mục [1]..[7], tuyệt đối không phá vỡ cấu trúc GitHub)
+======================================================================
+
+- BỘ LỌC CHỐNG CHỮ RÁC (GIBBERISH GATE — `js/ai-ocr.js`):
+  * Hàm `isPlausibleVietnameseName()` chặn tuyệt đối các chuỗi OCR lỗi khi viết tay nối nét (như `"tov Lg, FR VoovovT hud thw"`): từ chối chuỗi có dấu phẩy/ký tự lạ, viết hoa lộn xộn giữa từ, phụ âm không có trong tiếng Việt (`f, j, w, z, thw, fr, lg...`) hoặc tỷ lệ âm tiết tiếng Việt chuẩn < 75%.
+  * Khi chế độ dự phòng không đọc được chữ viết tay: tuyệt đối giữ sạch ô `#scanStudentName` (không ghi chữ rác), hiển thị ảnh đầu phiếu phóng to kèm thanh chọn nhanh 1 chạm `#quickPickStudentsBar` liệt kê các học viên chưa chấm trong lớp.
+  * Bổ sung lượt Tesseract chuyên biệt CHỈ CHỮ SỐ (`tessedit_char_whitelist: '0123456789'`) trên vùng cắt phóng đại 2x của ô Số báo danh để đọc cực sạch số viết tay (`001`, `1001`, `1003`) rồi ánh xạ thẳng sang Danh sách lớp.
+
+- ÁNH XẠ KHÉP KÍN THEO DANH SÁCH LỚP (CLOSED-SET ROSTER MAPPING):
+  * Nén dải đầu phiếu xuống chiều rộng tối đa `960px` (JPEG 0.75, dung lượng < 45 KB — nhẹ hơn ảnh gốc ~50 lần) kèm bảng gọn `Mã SV | Họ và tên` của lớp đang chọn gửi Gemini Vision AI (`gemini-2.5-flash` -> `2.0-flash` -> `1.5-flash`, có retry giãn cách khi gặp lỗi 429).
+  * Ánh xạ thông suốt: đọc được `001` / `1001` / `1003` hoặc Họ tên khớp duy nhất -> đẩy chính xác Mã SV đầy đủ và Họ tên chuẩn có dấu của đúng học sinh đó lên 2 ô `#scanStudentId` và `#scanStudentName`.
+
+- MƯỢN TÀI NGUYÊN THIẾT BỊ CHẠY SONG SONG KHÔNG LAG (`js/worker-pool.js`, `js/app.js`):
+  * Khởi tạo Web Workers Pool qua Blob URL (chạy được cả GitHub Pages HTTPS, Windows `.msi` lẫn `file://`): tự giới hạn 2 luồng trên điện thoại, tối đa 4 luồng trên máy tính, chạy tách mực & cân bằng trắng bằng Transferable ArrayBuffers ngoài luồng giao diện chính.
+  * Hàng đợi AI giới hạn đồng thời (2 luồng di động / 3 luồng máy tính) + **Đọc trước trong nền (Background Prefetch)** tự xử lý sẵn tờ `N+1` và `N+2` lưu vào `batchCache` để bấm `Lưu & Tờ tiếp` hiện tức thì không phải đợi.
+  * Giải phóng ngay các canvas tạm & ObjectURL sau mỗi tờ, kết hợp `navigator.storage.persist()` hiển thị trực tiếp trạng thái luồng CPU & dung lượng bộ nhớ tại mục Cài đặt (`#computePoolStatus`).
+
+
+======================================================================
+[9. NÂNG CẤP HOÀN THIỆN v3.3.14 — CAMERA CHỤP NGAY LẦN 1 & ĐỒNG BỘ HỌ TÊN/SBD 2 MÀN HÌNH]
+(Kế thừa trọn vẹn 100% các mục [1]..[8], tuyệt đối không ảnh hưởng cấu trúc GitHub)
+======================================================================
+
+- CAMERA QUÉT 4 GÓC SIÊU NHẠY — CHỤP NGAY LẦN KHỚP ĐẦU TIÊN (`js/omr.js`, `js/app.js`):
+  * Nâng độ phân giải quét Camera lên `560px` (`minSide = 4px`, hỗ trợ cả mốc góc sát mép giấy), chu kỳ quét nhanh `105ms` (~10 FPS).
+  * Chừa khoảng thoáng phía trên 10% (`safeTop`) và mở rộng 4 ô sáng góc (`29% x 20%`) để phần Họ tên + Số báo danh ở đầu phiếu luôn nằm trọn trong khung ảnh chụp.
+  * Khi 4/4 góc đen khớp vào 4 ô vuông sáng **ngay lần đầu tiên** (`det.validQuad === true`): lập tức phát tín hiệu xác nhận xanh + âm thanh chụp nhẹ, kết thúc Camera, chụp khung hình độ phân giải cao, tự nắn phẳng phối cảnh và chấm bài — KHÔNG bắt giáo viên rà đi rà lại chờ lần 2.
+  * Tự suy luận góc 4 (`det.inferred4th`) nếu 3/4 góc rõ và 1 góc bị bóng tay che (chụp nhanh sau 2 nhịp 210ms).
+
+- ĐỒNG BỘ TỨC THÌ HỌ TÊN & MÃ SV VÀO CẢ MÀN HÌNH "XEM NÂNG CAO" VÀ "KẾT QUẢ" (`js/ai-ocr.js`, `js/app.js`, `css/style.css`):
+  * Khử dấu chấm in li ti (`removeTinyPrinterDots`) trên vùng cắt ô Số báo danh (phóng đại 2.1x) và chạy lượt Tesseract chuyên biệt CHỈ CHỮ SỐ (`0123456789`, `PSM 7`) trên **cả bản xám** (cho bút đen/xanh đen) lẫn **bản tách mực màu** (cho bút bi xanh/tím) để bắt số viết tay (`001`, `1001`, `1003`, `1010`) rồi ánh xạ ngay sang Danh sách lớp điền đủ cả **Mã SV** lẫn **Họ và tên**.
+  * Ưu tiên đúng mẫu `Mẫu Trung Cấp Công nghệ và Du Lịch` trong `resolveActiveGeometry` khi phiếu không có bảng tô tròn SBD.
+  * Chạy `triggerAutoAiHeaderOcr()` trước khi mở `#advResultModal` (màn hình Xem nâng cao): hiển thị `⏳ Đang đọc từ phiếu...` thay vì báo sớm `(Chưa nhận SBD)`, bỏ cắt cụt chữ `ellipsis`, và đồng bộ tức thì cùng lúc vào `#scanStudentId`, `#scanStudentName` (Ảnh 2) và `#advResSbd`, `#advResNameClass` (Ảnh 1), kèm thanh chọn nhanh 1 chạm `#advQuickPickBar` ngay trên cả 2 màn hình.
+
+
+======================================================================
+[10. BỔ SUNG TIỆN ÍCH v3.3.14 — NÚT KIỂM TRA KẾT NỐI GEMINI API KEY 1 CHẠM]
+(Kế thừa toàn vẹn 100% các mục [1]..[9], tuyệt đối không ảnh hưởng cấu trúc GitHub)
+======================================================================
+
+- NÚT KIỂM TRA KẾT NỐI 1 CHẠM TRONG MỤC CÀI ĐẶT (`index.html`, `css/style.css`, `js/ai-ocr.js`, `js/app.js`):
+  * Bổ sung nút `🔍 Kiểm tra Key` (`#btnTestGeminiKey`) ngay cạnh nút `💾 Lưu` trong phần Cấu hình AI của `#vSettings`, kèm khung hiển thị trạng thái trực tiếp `#geminiKeyTestStatus` (đáp ứng gọn gàng 2 cột 50/50 trên điện thoại).
+  * Hàm `window.HKNAiOcr.testGeminiApiKey(rawKey)` kiểm tra trước định dạng khóa (`AIza...`, không khoảng trắng), sau đó gửi ping tối giản (`maxOutputTokens: 4`, timeout 12 giây) qua chuỗi mô hình `gemini-2.5-flash` -> `2.0-flash` -> `1.5-flash`.
+  * Nếu thành công: hiển thị nền xanh lá kèm tên mô hình và độ trễ (ms), đồng thời tự động lưu Key vào `IndexedDB + localStorage` để giáo viên không quên bấm Lưu.
+  * Nếu lỗi: phân loại và giải thích rõ bằng tiếng Việt theo đúng mã `400`, `401`, `403`, `404`, `429` hoặc lỗi mạng/timeout.
+
+
+======================================================================
+[11. BẢN VÁ ĐỘ CHÍNH XÁC KHỚP TÊN & SBD v3.3.14 — CHỐNG KHỚP NHẦM CHỮ IN SẴN]
+(Kế thừa toàn vẹn 100% các mục [1]..[10], tuyệt đối không ảnh hưởng cấu trúc GitHub)
+======================================================================
+
+- SỬA TRIỆT ĐỂ LỖI KHỚP NHẦM TÊN TỪ CHỮ IN SẴN (VD: phiếu "Võ Phạm Anh Thư · 1010" bị nhảy thành "Trần Thị Nở · 25TQTUDHOA1007"):
+  * Loại bỏ hoàn toàn `cleanedTopStripText` (văn bản gộp toàn bộ tiêu đề in sẵn) khỏi tập so khớp tên trong `matchRosterBest()`.
+  * Nâng cấp `strictVietnameseNameScore()` theo thuật toán đối khớp **bảo toàn thứ tự trái -> phải** kèm từ điển `PRINTED_OVERLAP_WORDS` (`thi`, `tra`, `no`, `ma`, `de`, `ho`, `ten`, `so`...): yêu cầu khớp chính xác 1.0 cho từ <= 2 ký tự, >= 0.85 cho họ <= 4 ký tự (loại lỗi `"tra"` trong `KIỂM TRA` khớp nhầm `"Trần"`), và bắt buộc có tối thiểu 1 từ đặc trưng không trùng chữ in sẵn.
+  * Tự định tâm hàng viết tay theo trục dọc (`rowY0..rowY1`) và mở rộng vùng cắt ô Số báo danh sang `[x: 0.62..0.82]` (loại hẳn dòng `GIẤY LÀM BÀI KIỂM TRA` phía trên và bao trọn 4 số `1010 / 1003 / 1001`, hỗ trợ cả `PSM 7` lẫn dự phòng `PSM 6`).
+  * Kiểm chứng chéo kết quả Gemini Vision (`matched_id` / `matched_name` phải nhất quán với `raw_id` / `raw_name` đọc từ phiếu) và hiển thị rõ căn cứ khớp ngay trên nhãn trạng thái phía trên dải ảnh đầu phiếu gốc.
+
+
+======================================================================
+[12. TINH GỌN TỰ ĐỘNG HÓA HOÀN TOÀN v3.3.14 — BỎ CHỌN THỦ CÔNG & ĐỌC TRỰC TIẾP TỪ ẢNH GỐC]
+(Kế thừa toàn vẹn các tính năng ổn định v3.3.1..v3.3.7, chuẩn nâng cấp GitHub)
+======================================================================
+
+- BỎ HOÀN TOÀN GIAO DIỆN CHỌN THỦ CÔNG & THANH CHỌN NHANH 1 CHẠM (`index.html`, `css/style.css`, `js/app.js`):
+  * Loại bỏ hoàn toàn `<datalist id="rosterIdList">`, `<datalist id="rosterNameList">`, thuộc tính `list="..."` và hàm `populateRosterDatalists()` để không bật bảng chọn thả xuống thủ công trên 2 ô `Số báo danh / Mã SV` và `Họ và tên học viên`.
+  * Loại bỏ hoàn toàn tính năng chọn nhanh 1 chạm (`#quickPickStudentsBar`, `#advQuickPickBar`, `renderQuickPickStudents()`) ở cả màn hình `Xem nâng cao` và `Kết quả`.
+- ĐỌC TRỰC TIẾP NGUYÊN VĂN TỪ FILE ẢNH GỐC (`js/ai-ocr.js`):
+  * Nâng chất lượng dải đầu phiếu gửi Gemini Vision lên `1280px` JPEG 0.85 (~55–75 KB), bật `responseMimeType: 'application/json'` và `thinkingConfig: { thinkingBudget: 0 }` cho `gemini-2.5-flash` để đọc siêu nhanh < 1 giây và trích xuất trực tiếp Họ tên + Mã SV học sinh ghi trên phiếu gốc (kèm sửa `testGeminiApiKey` dùng `maxOutputTokens: 32` + `thinkingBudget: 0`).
+  * Tách 2 cửa sổ cắt SBD sạch `[0.60..0.74]` và `[0.64..0.78]` (tránh dính chữ `Lớp: 25TQTUDHOA01` bên phải), tự chờ thư viện Tesseract khởi tạo và tự phục hồi Worker nếu gặp lỗi mạng tạm thời.
+  * Điền thẳng dữ liệu đọc từ phiếu gốc đồng bộ vào cả `#scanStudentId`, `#scanStudentName` lẫn màn hình `Xem nâng cao`.
+
+
+======================================================================
+[13. BỔ SUNG TƯƠNG THÍCH KHÓA MỚI v3.3.14 — HỖ TRỢ CẢ KHÓA AQ.... & AIza...]
+(Kế thừa toàn vẹn 100% các tính năng v3.3.1..v3.3.8, chuẩn nâng cấp GitHub)
+======================================================================
+
+- HỖ TRỢ ĐA ĐỊNH DẠNG KHÓA GEMINI API (`js/ai-ocr.js`, `index.html`):
+  * Chấp nhận hợp lệ cả khóa truyền thống bắt đầu bằng `AIza...` lẫn chuẩn auth key mới của Google bắt đầu bằng `AQ....` (như `AQ.Ab8RN6...`).
+  * Tự động định tuyến kép giữa Gemini Developer API (`generativelanguage.googleapis.com/v1beta/models/...`) và Vertex AI Express Mode (`aiplatform.googleapis.com/v1/publishers/google/models/...`), bổ sung `role: 'user'` và `inlineData` chuẩn camelCase tương thích 100% cả 2 đầu máy chủ, đồng thời lưu bộ nhớ đệm tuyến phản hồi thành công (`cachedKeyRoute`) để các tờ tiếp theo chạy tức thì trong 1 lượt gọi duy nhất.
+
+
+======================================================================
+[14. BẢN CẬP NHẬT DI ĐỘNG iOS/ANDROID & THAM CHIẾU TRÙNG KHỚP 100% DS LỚP (v3.3.14-r2)]
+======================================================================
+
+- SỬA TRIỆT ĐỂ CAMERA ĐEN / HIỆN TRÌNH PHÁT TOÀN MÀN HÌNH TRÊN iPHONE (iOS SAFARI):
+  * Bổ sung đầy đủ thuộc tính nội tuyến `playsinline webkit-playsinline muted autoplay disablepictureinpicture controlslist="nodownload nofullscreen noremoteplayback"` và `pointer-events: none` cho `<video id="advCamVideo">` và `<video id="qrCamVideo">`.
+  * BẮT BUỘC mở hộp thoại `#advCamModal` (`classList.add('open')`) TRƯỚC KHI gắn `srcObject` và gọi `v.play()`; chờ sự kiện `loadedmetadata` (`videoWidth > 0`) rồi mới kích hoạt vòng dò 4 góc.
+  * Dùng chuỗi cấu hình Camera thích nghi theo thiết bị (1280x720 -> environment -> true) và đơn vị `100dvh` tương thích thanh địa chỉ iPhone Safari & Android Chrome.
+
+- SỬA LỖI TẢI FILE ẢNH TRÊN ĐIỆN THOẠI CHẤM RA 0 ĐIỂM (iOS & ANDROID):
+  * Giải mã ảnh ưu tiên bằng `Image` + `URL.createObjectURL` (tự xử lý xoay EXIF và HEIC chuẩn trên iPhone/Android, có `FileReader` dự phòng), xóa `input.value` trong khối `finally` để iOS không hủy File handle.
+  * Giới hạn chiều ảnh tối đa `1480px` trên di động, tắt đọc trước nhiều tờ trên di động và giải phóng ngay mọi canvas tạm (`width = height = 0`) tránh chạm trần RAM Safari (~224MB).
+  * Tích hợp bước **Phục hồi độ tương phản tự động** trong `analyzeSheet()`: nếu Phần I có >= 6 câu mà lượt đầu chỉ nhận <= 2 ô, tự động chạy lại với ngưỡng mềm hơn (`max(0.10, sensitivity - 0.065)`) giúp ảnh chụp điện thoại hơi mờ hoặc thiếu sáng vẫn chấm chuẩn xác, không bị 0 điểm.
+
+- AI TỰ ĐỘNG THAM CHIẾU DANH SÁCH LỚP — CHỈ NẠP KHI TRÙNG KHỚP 100% VỚI PHIẾU GỐC:
+  * Ưu tiên đầu máy chủ Vertex AI Express Mode trước cho khóa `AQ....` (hỗ trợ đa mô hình `gemini-2.5-flash` -> `2.5-flash-lite` -> `2.0-flash` -> `1.5-flash` và header `x-goog-api-key`).
+  * Tham chiếu chéo nghiêm ngặt dữ liệu đọc từ đầu phiếu gốc (`raw_name`, `raw_id`) với Danh sách lớp giáo viên đã tạo: khi trùng khớp 100% (cùng 1 học viên duy nhất, không mâu thuẫn giữa Mã SV và Họ tên, ngưỡng tên >= 0.85 cách biệt >= 0.10) mới nạp lên 2 ô `#scanStudentName` & `#scanStudentId` kèm nhãn xanh `✓ Trùng khớp 100% DS lớp`.
+
+
+======================================================================
+[15. BẢN VÁ TỰ DÒ MÔ HÌNH SỐNG LISTMODELS & NÚT ĐẶT LẠI NGƯỠNG 0.19 (v3.3.14)]
+======================================================================
+
+- TỰ ĐỘNG DÒ MÔ HÌNH GEMINI ĐANG HOẠT ĐỘNG QUA `ModelService.ListModels` (`js/ai-ocr.js`):
+  * Loại bỏ hoàn toàn tên mô hình đã ngừng hoạt động `gemini-1.5-flash` (nguyên nhân gây lỗi 404 khi kiểm tra khóa `AQ....`).
+  * Bổ sung `discoverModelsForKey(key)` gọi `GET /v1beta/models?key=...` để tự động nhận diện và xếp hạng các mô hình Flash Vision đang bật thực tế trên dự án của Key (ưu tiên `gemini-3` -> `gemini-2.5` -> `gemini-flash-latest` -> `gemini-2.0`), lưu cache theo phiên để đọc nhanh dưới 1 giây.
+  * Khi kiểm tra Key báo lỗi: ưu tiên giữ nguyên mã lỗi thật (`429`, `403`, `401`, `400`) không bị lỗi `404` đè lên.
+- BỔ SUNG NÚT `↺ Mặc định 0.19` NGAY CẠNH THANH TRƯỢT NGƯỠNG OMR (`index.html`, `js/app.js`):
+  * Tránh tình trạng vô tình kéo thanh ngưỡng lên mức tối đa `0.38` khiến phần mềm bỏ qua ô tô bút chì/bút bi và chấm ra 0 điểm.
+
+
+======================================================================
+[16. BẢN NÂNG CẤP CAMERA MÁY TÍNH 16:9 + iOS/ANDROID & NẮN PHẲNG LẦN 1 (v3.3.14)]
+======================================================================
+
+- SỬA TRIỆT ĐỂ LỖI CAMERA MÁY TÍNH KHÔNG TỰ CHỤP DÙ ĐÃ KHỚP 4 GÓC (`js/omr.js`, `js/app.js`):
+  * Trong `detectTnCameraTargetZones()`: cắt riêng vùng ROI chứa 4 khung sáng mục tiêu (+4% lề) rồi phóng nét lên `560px` — trên Webcam máy tính 16:9 tờ phiếu nét gấp 2.5–3 lần, mỗi ô vuông góc đen rộng 8–12px thay vì 3px bị lọc mất.
+  * Chấm điểm tổ hợp 4 hộp (tối đa `4^4 = 256` phép tính < 0.2ms) theo góc vuông thực trên pixel ROI và tỷ lệ diện tích so với `roiPxArea` (`>= 16%`) thay vì so với toàn khung 16:9 nền bàn làm việc.
+  * Khi chụp (tự động ngay lần khớp thứ 1 hoặc bấm thủ công), `captureFromAdvCameraAndGrade()` tự cắt gọn đúng khung phiếu (`sheetRect` + mở rộng 18% phía trên giữ trọn dòng Họ tên/SBD), loại bỏ nền bàn/sàn, tránh xoay nhầm ngang 90° và tự động nắn phẳng cân đối trên 1 mặt phẳng (`scanViewMode = 'flat'`).
+
+- TỐI ƯU CAMERA & CHẤM ẢNH ĐỒNG NHẤT TRÊN CẢ iOS (iPHONE) VÀ ANDROID (`index.html`, `js/app.js`, `js/omr.js`):
+  * Bổ sung nút `📱 Chụp máy ảnh` (`#fileNativeCamInput` với `accept="image/*" capture="environment"`) kết nối trực tiếp ứng dụng Máy ảnh gốc trên iPhone và Android làm kênh chụp song song (và tự đề xuất chuyển sang ngay nếu trình duyệt/Zalo chặn quyền WebRTC Camera).
+  * Nâng cấp thông báo cấp quyền Máy ảnh chi tiết cho Chrome/Cốc Cốc/Edge (Windows), Safari (iPhone iOS) và Chrome (Android).
+  * Nâng cấp phục hồi ngưỡng tương phản tự động (`Math.min(0.14, ...)`) và giảm ngưỡng diện tích khung 4 góc xuống `0.09` giúp ảnh chụp điện thoại hơi xa hoặc lỡ kéo thanh ngưỡng lên cao (`0.38`) vẫn chấm chính xác, không bị `0 điểm`.
+
+
+======================================================================
+[17. BẢN VÁ SỬA LỖI 429 FREE TIER & HỖ TRỢ ĐA KÊNH AI VISION MIỄN PHÍ (v3.3.14)]
+======================================================================
+
+- SỬA LỖI 429 GIẢ TRÊN GOOGLE AI STUDIO FREE TIER (`js/ai-ocr.js`):
+  * Loại triệt để các mô hình sinh ảnh/thử nghiệm có `quota = 0` (`image`, `thinking`, `audio`, `native`, `customtools`...) khỏi danh sách `rankDiscoveredModel()`.
+  * Đảo ưu tiên lên đầu cho các mô hình Free tier ổn định có hạn mức cao nhất: `gemini-2.5-flash-lite` -> `gemini-2.5-flash` -> `gemini-flash-lite-latest` -> `gemini-flash-latest` -> `gemini-2.0-flash-lite` -> `gemini-2.0-flash` -> `gemini-3-flash` -> `gemma-3-27b-it` / `gemma-3-12b-it` (mở rộng kiểm tra lên 12 mô hình thay vì 6, và chuyển ngay khi gặp 429).
+  * Luôn hiển thị danh sách `[Đã thử: model:code]` trên khung kết quả kiểm tra Key để chẩn đoán chính xác ngay lập tức.
+- HỖ TRỢ THÊM MÃ GROQ VISION MIỄN PHÍ (`gsk_...`) KHÔNG CẦN THẺ NGÂN HÀNG (`js/ai-ocr.js`, `index.html`):
+  * Khi tài khoản Google AI Studio bị đặt hạn mức Free tier = 0 theo khu vực/IP, người dùng có thể dán trực tiếp mã `gsk_...` miễn phí tạo tại `console.groq.com/keys` vào cùng ô API Key để dùng ngay mô hình Vision tốc độ cao (`meta-llama/llama-4-scout-17b-16e-instruct`) đọc chữ viết tay tiếng Việt.
+
+
+======================================================================
+[18. NÂNG CẤP CAMERA CHUẨN TNMAKER + CHỐNG TỐI MÀN HÌNH & VUỐT NGANG THOÁT (v3.3.14)]
+(Kế thừa toàn vẹn 100% các mục [1]..[17], tuyệt đối không phá vỡ cấu trúc GitHub)
+======================================================================
+
+- SỬA TRIỆT ĐỂ LỖI CAMERA ĐIỆN THOẠI HIỆN VÙNG SÁNG 1 GIÂY RỒI SẬP TỐI (`index.html`, `css/style.css`, `js/app.js`):
+  * Chuyển `#advCamVideo` thành bộ giải mã nội tuyến ẩn (`2px x 2px`, `opacity: 0.01`, `playsinline webkit-playsinline muted autoplay`) và vẽ trực tiếp toàn bộ luồng video + lớp phủ 4 khung sáng TNmaker lên 1 Canvas hợp nhất (`drawAdvCameraComposite`, `requestAnimationFrame` 60fps). Chấm dứt hoàn toàn lỗi iOS Safari/Low Power Mode đẩy video sang màn hình đen `TRỰC TIẾP` hoặc tắt hình sau 1 giây.
+  * Tích hợp **Screen Wake Lock (`navigator.wakeLock.request('screen')`)** + bộ canh giữ luồng (`camKeepAliveTimer` mỗi 700ms) tự tiếp tục phát nếu video bị tạm dừng và tự khôi phục luồng nếu track bị ngắt — màn hình quét 4 góc luôn sáng rõ dài lâu để giáo viên tùy chỉnh 4 góc thoải mái.
+  * Bố cục 4 ô sáng góc chuẩn TNmaker trên điện thoại dọc: 4 khung sáng bám sát 2 mép trái/phải (`27% W x 21% sheetH`) với màng xám dịu `rgba(0,0,0,0.34)` kiểu `evenodd` (không tối sụp, nhìn rõ toàn bộ tờ phiếu).
+
+- ĐIỀU KIỆN KHÓA CHỤP NGHIÊM NGẶT ĐỦ 4/4 GÓC THỰC CỦA PHIẾU (`js/omr.js`, `js/app.js`):
+  * Thêm độ trễ ổn định ống kính `700ms` khi vừa mở Camera (chống tự chụp sớm sau 1s).
+  * BẮT BUỘC nhận diện đủ **4/4 ô vuông góc đen thực** nằm đúng 4 khung sáng + kiểm chứng độ sáng mặt giấy phiếu bên trong tứ giác (`paperMed >= 112` và tương phản với 4 góc đen `>= +42` mức xám) + tỷ lệ khổ giấy dọc hợp lệ (`0.45..1.05`) + ổn định 2 nhịp liên tiếp (`drift <= 28px`, ~220ms) mới đủ điều kiện dừng Camera, nắn phẳng phối cảnh và chuyển sang màn hình chấm điểm.
+  * Hiển thị trực quan 4 đèn báo góc (`TT`, `TP`, `DT`, `DP`) và chỉ rõ tên góc còn thiếu khi mới khớp 3/4 góc.
+
+- TÍNH NĂNG VUỐT NGANG ĐỂ THOÁT CAMERA NHƯ TNMAKER (`css/style.css`, `js/app.js`):
+  * Hàm `attachHorizontalSwipeToClose()` hỗ trợ vuốt ngang trái/phải mượt mà trên iOS, Android (và kéo chuột trên máy tính) cho cả màn hình Camera (`#advCamModal`) lẫn màn hình Xem nâng cao (`#advResultModal`), kèm hiệu ứng trượt theo ngón tay và nhãn `⇄ Vuốt ngang để thoát` -> `✓ Thả tay để thoát`.
+
+
+======================================================================
+[19. BẢN NÂNG CẤP HOÀN THIỆN v3.3.14 — CAMERA CHUẨN NÉT 5 LỚP, CHỐNG MÉO ẢNH CHỤP & TỰ LƯU API KEY VĨNH VIỄN]
+(Kế thừa toàn vẹn 100% các mục [1]..[18], tuyệt đối không ảnh hưởng cấu trúc GitHub)
+======================================================================
+
+- NỘI DUNG 1: CAMERA iPHONE iOS & ANDROID CHỈ HIỆN CHẾ ĐỘ 4 GÓC SÁNG + CỔNG KIỂM ĐỊNH CHẤT LƯỢNG 5 LỚP (`index.html`, `css/style.css`, `js/omr.js`, `js/app.js`):
+  * Tắt triệt để chế độ toàn màn hình đen (`TRỰC TIẾP`) / chạy ẩn PiP: bổ sung `x-webkit-airplay="deny"`, `disableRemotePlayback = true`, tự động thoát ngay trên sự kiện `webkitbeginfullscreen` & `enterpictureinpicture`, đồng thời phát hiện trình duyệt nhúng trong Zalo/Facebook (`isInAppBrowser()`) hiện thanh nhắc 1 chạm chép link mở bằng Safari/Chrome gốc.
+  * Cổng kiểm định chất lượng 5 lớp bắt buộc trước khi dừng Camera chấm điểm:
+    1. Lọc sắc độ nền giấy trung tính (`chroma < 46` cho mốc đen, `chroma < 38` & `gray >= 115` cho >= 55% viền giấy quanh mốc và >= 72% bên trong tứ giác) — chặn hoàn toàn bắt nhầm họa tiết màu/ga giường.
+    2. Chống mờ (`computeQuadLaplacianSharpness >= 180`): từ chối ảnh rung/mờ, nhắc `"⚠ Ảnh còn mờ — Giữ chắc tay để Camera lấy nét rõ"`.
+    3. Đầy đủ & đủ gần: 4/4 góc nằm trong biên an toàn (không sát mép cắt mất đầu phiếu) và diện tích >= 22% vùng quét ROI.
+    4. Không nghiêng trái/phải/trước/sau: `|tiltDeg| <= 7.5°`, 4 góc trong `78°..102°`, tỷ lệ đối xứng cạnh `<= 1.18`.
+    5. Giữ chắc tay không chụp vội: đạt đồng thời cả 4 lớp liên tục 4 nhịp (~440 ms, độ rung `<= 18 px`), hiển thị thanh tiến độ `#advCamHoldBar` (`1/4 -> 4/4`). Chưa đạt chuẩn thì tiếp tục giữ sáng cho giáo viên rà chỉnh.
+
+- NỘI DUNG 2: SỬA TRIỆT ĐỂ LỖI CHỤP BẰNG CAMERA MÁY BỊ NGHIÊNG / MỜ / CHẤM LỆCH `0.50đ` (`js/omr.js`, `js/app.js`):
+  * Luôn chạy và GỘP cả Pass 1 + Pass 2 (khử trùng bán kính `14px`) trong `extractCleanSquareCandidates()` để không bao giờ rớt 1 góc ngoài hơi nhạt trên phiếu 8 mốc đen.
+  * Tăng hệ số phạt góc méo (`angErr * 7.5`) và đối xứng cạnh (`4.5`) trong `detectCornerMarkers()`, tự sinh ứng viên hình bình hành hoàn thiện từ 3 góc vuông vào `altQuads` (tối đa 6 bộ góc) và mở rộng kiểm chứng đa giả thuyết trong `autoOrientAndDetectCorners()` khi `bestFit < 80`.
+  * Nâng độ nét nắn phẳng song tuyến tính `innerW = 1040` và nâng giới hạn ảnh di động lên `1680px` (giải phóng ngay canvas tạm).
+
+- NỘI DUNG 3: TỰ ĐỘNG LƯU VĨNH VIỄN MÃ API KEY 1 LẦN TRÊN MÁY GIÁO VIÊN (`js/storage.js`, `js/app.js`, `index.html`):
+  * Kho lưu khóa 3 lớp độc lập theo thiết bị (`localStorage['hkn_scantn_device_api_key_v1']` + IndexedDB `device_api_key` + `state.geminiApiKey`).
+  * Tự động lưu ngay khi giáo viên dán (`paste`), rời ô (`blur`) hoặc ngừng gõ `500 ms` — không cần bấm lưu hay nhập lại ở các lần mở sau.
+  * Bảo vệ khóa tuyệt đối: không bị ghi đè trống khi nhập tệp sao lưu `.json` và không bị xóa khi bấm `Làm mới bộ đệm`.
