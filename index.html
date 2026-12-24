@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon.png" type="image/png">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="./css/style.css">
+  <link rel="stylesheet" href="./css/style.css?v=3.3.11">
 
   <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
@@ -29,7 +29,7 @@
     <div class="hdr-center">
       <div class="hdr-title" id="hdrTitle">HKN-ScanTN - Chấm thi Trắc nghiệm</div>
       <div class="hdr-sub" id="hdrSub">Chấm nhanh · Chính xác · Tiết kiệm thời gian</div>
-      <div class="hdr-ver">Version <span id="hdrVersion">3.3.8</span> · Huỳnh Khánh Nhi</div>
+      <div class="hdr-ver">Version <span id="hdrVersion">3.3.11</span> · Huỳnh Khánh Nhi</div>
     </div>
     <div class="hdr-right">
       <button class="hdr-btn" id="btnInstallPwa" style="display:none" title="Cài ứng dụng PWA">⬇</button>
@@ -43,7 +43,7 @@
       <img src="./icon.png" alt="HKN-ScanTN">
       <div>
         <div style="font-weight:800;font-size:1.05rem">HKN-ScanTN</div>
-        <div style="font-size:0.78rem;opacity:0.9">Huỳnh Khánh Nhi · v<span id="drawerVer">3.3.8</span></div>
+        <div style="font-size:0.78rem;opacity:0.9">Huỳnh Khánh Nhi · v<span id="drawerVer">3.3.11</span></div>
       </div>
     </div>
     <div class="drawer-list">
@@ -259,8 +259,10 @@
                 </label>
                 <button class="btn btn-success btn-sm" id="btnCaptureCam" style="display:none">📸 Chụp &amp; Chấm</button>
                 <button class="btn btn-danger btn-sm" id="btnStopCam" style="display:none">⏹ Tắt</button>
+                <label class="btn btn-indigo btn-sm" for="fileNativeCamInput" id="lblNativeCam" title="Mở thẳng ứng dụng Máy ảnh trên điện thoại iPhone / Android để chụp và tự nắn phẳng chấm ngay">📱 Chụp máy ảnh</label>
+                <input type="file" id="fileNativeCamInput" accept="image/*" capture="environment" hidden>
                 <label class="btn btn-outline btn-sm" for="fileSheetInput">🖼 Chọn Ảnh / PDF</label>
-                <input type="file" id="fileSheetInput" accept="image/*,.pdf,application/pdf" multiple hidden>
+                <input type="file" id="fileSheetInput" accept="image/*,.heic,.heif,.pdf,application/pdf" multiple hidden>
                 <button class="btn btn-warning btn-sm" id="btnDemoSheet" title="Tạo phiếu tô thử trực tiếp trên chính mẫu phiếu PDF đã chọn">⚡ Chấm thử phiếu mẫu</button>
               </div>
             </div>
@@ -276,7 +278,7 @@
             </div>
 
             <div class="scanner-stage">
-              <video id="cameraVideo" playsinline autoplay muted></video>
+              <video id="cameraVideo" playsinline webkit-playsinline autoplay muted disablepictureinpicture controlslist="nodownload nofullscreen noremoteplayback"></video>
               <canvas id="camOverlayCanvas"></canvas>
               <div class="cam-live-badge" id="camLiveBadge">Đang tìm 4 ô vuông góc đen...</div>
               <div class="cam-guide-overlay" id="camGuideOverlay">
@@ -288,7 +290,7 @@
               <div class="stage-placeholder" id="stagePlaceholder">
                 <h3>Quét đa tầng HKN-ScanTN — Tự nắn phẳng 4 góc &amp; Khớp tâm ô</h3>
                 <p>Bấm <b>Mở Camera</b>, <b>Chọn Ảnh / PDF</b> (hỗ trợ cả tệp PDF nhiều trang từ máy scan), hoặc bấm <b>⚡ Chấm thử phiếu mẫu</b>.</p>
-                <p style="margin-top:8px;font-size:0.82rem">Công nghệ v3.3.8: Tự động kéo phẳng phiếu nghiêng lệch phối cảnh · Tự bám tâm từng cụm ô tròn · Ưu tiên ô đậm nhất · Bỏ trống không chấm.</p>
+                <p style="margin-top:8px;font-size:0.82rem">Công nghệ v3.3.11: Tự động kéo phẳng phiếu nghiêng lệch phối cảnh · Tự bám tâm từng cụm ô tròn · Ưu tiên ô đậm nhất · Bỏ trống không chấm.</p>
               </div>
             </div>
 
@@ -650,9 +652,10 @@
           <div class="compute-status-pill" id="computePoolStatus">⚡ Đang khởi tạo bộ xử lý song song &amp; bộ nhớ thiết bị...</div>
           <div class="field" style="margin-bottom:14px">
             <label for="omrThreshold">Ngưỡng nhận diện ô tô đậm (Mặc định: <b>0.19</b> — giảm xuống 0.14 nếu tô nhạt, tăng lên 0.25 nếu giấy bẩn)</label>
-            <div style="display:flex;align-items:center;gap:12px">
-              <input type="range" id="omrThreshold" min="0.10" max="0.38" step="0.01" value="0.19" style="flex:1">
-              <b id="omrThresholdVal">0.19</b>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <input type="range" id="omrThreshold" min="0.10" max="0.38" step="0.01" value="0.19" style="flex:1;min-width:160px">
+              <b id="omrThresholdVal" style="min-width:36px;text-align:center">0.19</b>
+              <button class="btn btn-outline btn-sm" id="btnResetThreshold" type="button" title="Đặt lại ngưỡng chuẩn mặc định 0.19">↺ Mặc định 0.19</button>
             </div>
           </div>
           <div class="struct-block" style="margin-top:8px;margin-bottom:14px">
@@ -672,7 +675,7 @@
             <div class="field">
               <label for="geminiApiKeyInput">Gemini Vision API Key (Tùy chọn — Để trống vẫn chạy OCR tiếng Việt miễn phí 100%)</label>
               <div class="gemini-key-row">
-                <input type="text" id="geminiApiKeyInput" autocomplete="off" spellcheck="false" placeholder="Dán AIza... nếu muốn AI đọc chữ viết tay siêu chính xác">
+                <input type="text" id="geminiApiKeyInput" autocomplete="off" spellcheck="false" placeholder="Dán mã AIza... hoặc AQ.... để AI đọc chữ viết tay siêu chính xác">
                 <div class="gemini-key-actions">
                   <button class="btn btn-success btn-sm" id="btnSaveGeminiKey" type="button">💾 Lưu</button>
                   <button class="btn btn-primary btn-sm" id="btnTestGeminiKey" type="button" title="Kiểm tra kết nối 1 chạm tới máy chủ Google Gemini">🔍 Kiểm tra Key</button>
@@ -692,7 +695,7 @@
         <div class="card">
           <div class="card-header"><div class="card-title">ℹ️ Thông tin Phần mềm</div></div>
           <p><b>Phần mềm:</b> HKN-ScanTN — Chấm thi Trắc nghiệm</p>
-          <p><b>Phiên bản:</b> <span id="aboutVersion">3.3.8</span></p>
+          <p><b>Phiên bản:</b> <span id="aboutVersion">3.3.11</span></p>
           <p><b>Tác giả:</b> Huỳnh Khánh Nhi</p>
           <p><b>GitHub:</b> <a href="https://github.com/huynhkhanhnhi/HKN-ScanTN" target="_blank" rel="noopener">github.com/huynhkhanhnhi/HKN-ScanTN</a></p>
           <p><b>Web/PWA:</b> <a href="https://huynhkhanhnhi.github.io/HKN-ScanTN/" target="_blank" rel="noopener">huynhkhanhnhi.github.io/HKN-ScanTN</a></p>
@@ -719,7 +722,7 @@
     <div class="modal-box" style="max-width:520px">
       <div class="modal-head"><span>📷 Quét mã QR Đáp án</span><button class="hdr-btn" id="btnCloseQrCam" style="height:30px;min-width:30px">✕</button></div>
       <div class="modal-body" style="text-align:center">
-        <video id="qrCamVideo" playsinline autoplay muted style="width:100%;max-height:360px;background:#000;border-radius:10px"></video>
+        <video id="qrCamVideo" playsinline webkit-playsinline autoplay muted disablepictureinpicture controlslist="nodownload nofullscreen noremoteplayback" style="width:100%;max-height:360px;background:#000;border-radius:10px;pointer-events:none"></video>
         <p id="qrCamStatus" style="margin-top:10px;font-size:0.86rem;color:var(--text-muted)">Đưa mã QR đáp án vào khung Camera...</p>
       </div>
       <div class="modal-foot"><button class="btn btn-danger btn-sm" id="btnStopQrCam">Đóng</button></div>
@@ -738,7 +741,7 @@
   <!-- MODAL CAMERA QUÉT 4 GÓC TOÀN MÀN HÌNH (HKN-ScanTN) -->
   <div class="adv-cam-modal" id="advCamModal">
     <div class="adv-cam-stage">
-      <video id="advCamVideo" playsinline autoplay muted></video>
+      <video id="advCamVideo" playsinline webkit-playsinline autoplay muted disablepictureinpicture controlslist="nodownload nofullscreen noremoteplayback"></video>
       <canvas id="advCamOverlay"></canvas>
 
       <div class="adv-cam-topbar">
@@ -829,15 +832,15 @@
     <a href="https://github.com/huynhkhanhnhi/HKN-ScanTN" target="_blank" rel="noopener">GitHub</a>
   </footer>
 
-  <script src="./js/config.js?v=3.3.8"></script>
-  <script src="./js/templates-data.js?v=3.3.8"></script>
-  <script src="./js/storage.js?v=3.3.8"></script>
-  <script src="./js/pdf-helper.js?v=3.3.8"></script>
-  <script src="./js/worker-pool.js?v=3.3.8"></script>
-  <script src="./js/ai-ocr.js?v=3.3.8"></script>
-  <script src="./js/importers.js?v=3.3.8"></script>
-  <script src="./js/omr.js?v=3.3.8"></script>
-  <script src="./js/exporter.js?v=3.3.8"></script>
-  <script src="./js/app.js?v=3.3.8"></script>
+  <script src="./js/config.js?v=3.3.11"></script>
+  <script src="./js/templates-data.js?v=3.3.11"></script>
+  <script src="./js/storage.js?v=3.3.11"></script>
+  <script src="./js/pdf-helper.js?v=3.3.11"></script>
+  <script src="./js/worker-pool.js?v=3.3.11"></script>
+  <script src="./js/ai-ocr.js?v=3.3.11"></script>
+  <script src="./js/importers.js?v=3.3.11"></script>
+  <script src="./js/omr.js?v=3.3.11"></script>
+  <script src="./js/exporter.js?v=3.3.11"></script>
+  <script src="./js/app.js?v=3.3.11"></script>
 </body>
 </html>
