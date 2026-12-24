@@ -232,10 +232,11 @@ tr:hover td { background: var(--primary-soft); }
 }
 
 /* === v3.2.1 HKN-ScanTN Blue Theme: Fullscreen 4-Corner Camera & Xem nâng cao === */
-.adv-cam-modal { position: fixed; inset: 0; background: #07111f; z-index: 320; display: none; flex-direction: column; overflow: hidden; }
+.adv-cam-modal { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; background: #07111f; z-index: 320; display: none; flex-direction: column; overflow: hidden; -webkit-user-select: none; user-select: none; }
 .adv-cam-modal.open { display: flex; }
 .adv-cam-stage { position: relative; flex: 1; width: 100%; height: 100%; overflow: hidden; background: #000; }
-#advCamVideo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+#advCamVideo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; background: #000; }
+#advCamVideo::-webkit-media-controls, #advCamVideo::-webkit-media-controls-enclosure, #cameraVideo::-webkit-media-controls, #qrCamVideo::-webkit-media-controls { display: none !important; opacity: 0 !important; }
 #advCamOverlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
 .adv-cam-topbar { position: absolute; top: 0; left: 0; right: 0; z-index: 12; padding: max(12px, env(safe-area-inset-top)) 14px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: linear-gradient(180deg, rgba(10,32,70,0.82) 0%, rgba(10,32,70,0) 100%); }
 .adv-cam-pill { background: rgba(21, 88, 176, 0.90); color: #fff; padding: 6px 14px; border-radius: 999px; font-size: 0.82rem; font-weight: 700; border: 1px solid rgba(255,255,255,0.32); text-align: center; }
