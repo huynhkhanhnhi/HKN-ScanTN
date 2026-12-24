@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Số phiên bản phát hành (ví dụ: 3.3.8)'
+        description: 'Số phiên bản phát hành (ví dụ: 3.3.11)'
         required: true
-        default: '3.3.8'
+        default: '3.3.11'
   push:
     tags:
       - 'v*'
@@ -104,7 +104,7 @@ jobs:
             ## HKN-ScanTN ${{ steps.ver.outputs.tag }} — Phần mềm Quét & Chấm thi Trắc nghiệm
             **Tác giả:** Huỳnh Khánh Nhi
 
-            ### Điểm mới nổi bật bản v3.3.8:
+            ### Điểm mới nổi bật bản v3.3.11:
             - Lưu trữ bền vững **IndexedDB + localStorage**: lưu danh sách lớp, đáp án và thư viện ảnh phiếu an toàn tuyệt đối trên điện thoại Android/iOS & máy tính.
             - Hỗ trợ nạp trực tiếp **PDF (1 trang & nhiều trang scan)** + Ảnh PNG/JPG cho cả mẫu phiếu và bài thi.
             - Lõi quét OMR nâng cấp chuẩn **đa tầng HKN-ScanTN**: dò 4 góc chống nghiêng lệch, **nắn phẳng phối cảnh thực**, tự động vi chỉnh bám tâm ô tròn 100%, và tự chụp khi camera khóa đủ 4 góc.
