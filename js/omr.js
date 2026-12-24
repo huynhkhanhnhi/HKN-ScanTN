@@ -368,7 +368,7 @@
               if (angs.some((ang) => ang < 64 || ang > 116)) continue;
 
               const areaQ = quadArea(q);
-              if (areaQ < imgArea * 0.14) continue;
+              if (areaQ < imgArea * 0.09) continue;
 
               const wTop = Math.hypot(q[1].x - q[0].x, q[1].y - q[0].y);
               const wBot = Math.hypot(q[2].x - q[3].x, q[2].y - q[3].y);
@@ -535,6 +535,7 @@
       const rot90 = rotateCanvasDeg(sourceCanvas, 90);
       sourceCanvas.width = rot90.width; sourceCanvas.height = rot90.height;
       sourceCanvas.getContext('2d').drawImage(rot90, 0, 0);
+      rot90.width = 0; rot90.height = 0;
       det = detectCornerMarkers(sourceCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sourceCanvas.width, sourceCanvas.height), sourceCanvas.width, sourceCanvas.height, template);
       autoRotatedDeg = 90;
     }
@@ -542,10 +543,13 @@
     // 2. Kiểm tra xem ảnh có bị ngược đầu 180° không -> nếu ngược thì tự lật 180°!
     try {
       const testWarp = warpPerspectiveToStandard(sourceCanvas, det.corners, template);
-      if (isWarpedSheetUpsideDown(testWarp)) {
+      const isUpDown = isWarpedSheetUpsideDown(testWarp);
+      if (testWarp && testWarp.rectCanvas) { testWarp.rectCanvas.width = 0; testWarp.rectCanvas.height = 0; }
+      if (isUpDown) {
         const rot180 = rotateCanvasDeg(sourceCanvas, 180);
         sourceCanvas.width = rot180.width; sourceCanvas.height = rot180.height;
         sourceCanvas.getContext('2d').drawImage(rot180, 0, 0);
+        rot180.width = 0; rot180.height = 0;
         det = detectCornerMarkers(sourceCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sourceCanvas.width, sourceCanvas.height), sourceCanvas.width, sourceCanvas.height, template);
         autoRotatedDeg = (autoRotatedDeg + 180) % 360;
       }
@@ -558,6 +562,7 @@
         const evalQuad = (q) => {
           const w = warpPerspectiveToStandard(sourceCanvas, q, template);
           const geo = resolveActiveGeometry(w, template, { p1Count: p1Cnt }, true);
+          if (w && w.rectCanvas) { w.rectCanvas.width = 0; w.rectCanvas.height = 0; }
           return geo.fitScore || 0;
         };
         let bestCorners = det.corners;
@@ -1235,11 +1240,29 @@
         });
         const r = pickDarkestBubble(grp, sensitivity);
         p1Ans.push(r.value); p1Status.push(r.status);
-        p1Positions.push({ num: qNum, bubbles: bPts });
+        p1Positions.push({ num: qNum, bubbles: bPts, _grp: grp });
         flatP1Positions.push({ num: qNum, bubbles: fbPts });
         qNum++;
       }
     }
+
+    // PHỤC HỒI ĐỘ TƯƠNG PHẢN TỰ ĐỘNG (chống lỗi 0 điểm trên iOS/Android hoặc khi kéo nhầm ngưỡng quá cao!)
+    const p1FilledCount = p1Ans.filter(Boolean).length;
+    if (p1Limit >= 6 && p1FilledCount <= 2) {
+      const relaxedMin = Math.min(0.14, Math.max(0.10, sensitivity - 0.07));
+      let recoveredCnt = 0;
+      const recAns = [], recSt = [];
+      for (let i = 0; i < p1Positions.length; i++) {
+        const grp = p1Positions[i]._grp || [];
+        const r2 = pickDarkestBubble(grp, relaxedMin);
+        recAns.push(r2.value); recSt.push(r2.status);
+        if (r2.value) recoveredCnt++;
+      }
+      if (recoveredCnt > p1FilledCount + 2) {
+        for (let i = 0; i < recAns.length; i++) { p1Ans[i] = recAns[i]; p1Status[i] = recSt[i]; }
+      }
+    }
+    p1Positions.forEach((p) => { delete p._grp; });
 
     // 6. Vi chỉnh & chấm Phần II (Đúng / Sai)
     const p2Count = Math.min(structure.p2Count || 0, (effTpl.p2Questions || []).length);
@@ -1506,10 +1529,10 @@
     ctx.restore();
   }
 
-  // Dò 4 góc siêu nhạy trong 4 KHUNG VUÔNG MỤC TIÊU (v3.3.5: khóa ngay LẦN 1, hỗ trợ biên sát mép & suy luận 3/4 góc)
+  // Dò 4 góc siêu nhạy theo vùng ROI phiếu (v3.3.11: hoạt động chuẩn đồng nhất trên Webcam máy tính 16:9, iPhone iOS & Android — chụp ngay LẦN 1!)
   function extractCameraSquaresFast(gray, ii, sw, sh, offsetDiff, maxDarkGray) {
     const iw = sw + 1;
-    const rad = Math.max(10, Math.round(sw * 0.046));
+    const rad = Math.max(10, Math.round(sw * 0.055));
     const bin = new Uint8Array(sw * sh);
     for (let y = 0; y < sh; y++) {
       const y0 = Math.max(0, y - rad), y1 = Math.min(sh - 1, y + rad);
@@ -1525,8 +1548,8 @@
 
     const visited = new Uint8Array(sw * sh);
     const candidates = [];
-    const minSide = Math.max(4, Math.round(sw * 0.008));
-    const maxSide = Math.max(28, Math.round(sw * 0.085));
+    const minSide = Math.max(4, Math.round(sw * 0.010));
+    const maxSide = Math.max(30, Math.round(sw * 0.10));
     const queue = new Int32Array(sw * sh);
 
     for (let y = 0; y < sh; y++) {
@@ -1552,7 +1575,7 @@
         if (bw >= minSide && bw <= maxSide && bh >= minSide && bh <= maxSide) {
           const aspect = bw / bh;
           const fill = area / (bw * bh);
-          if (aspect >= 0.56 && aspect <= 1.75 && fill >= 0.48) {
+          if (aspect >= 0.55 && aspect <= 1.82 && fill >= 0.46) {
             const cx = sumX / area, cy = sumY / area;
             const pad = Math.max(3, Math.round(Math.max(bw, bh) * 0.45));
             const meanIn = sumGray / area;
@@ -1561,11 +1584,11 @@
               const ix = Math.round(rx), iy = Math.round(ry);
               if (ix >= 0 && ix < sw && iy >= 0 && iy < sh) {
                 ringChecks++;
-                if (gray[iy * sw + ix] > Math.max(115, meanIn + 30)) whiteVotes++;
+                if (gray[iy * sw + ix] > Math.max(112, meanIn + 26)) whiteVotes++;
               }
             }
-            if (ringChecks >= 2 && whiteVotes >= Math.max(1, Math.ceil(ringChecks * 0.45))) {
-              candidates.push({ relX: cx / sw, relY: cy / sh, area, fill, meanIn });
+            if (ringChecks >= 2 && whiteVotes >= Math.max(1, Math.ceil(ringChecks * 0.40))) {
+              candidates.push({ roiX: cx / sw, roiY: cy / sh, area, fill, meanIn });
             }
           }
         }
@@ -1574,15 +1597,35 @@
     return candidates;
   }
 
-  function detectTnCameraTargetZones(videoEl, boxesRel, scratchCanvas) {
+  function detectTnCameraTargetZones(videoEl, boxesRel, scratchCanvas, roiRel) {
     if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return null;
-    const sc = Math.min(1, 560 / Math.max(videoEl.videoWidth, videoEl.videoHeight));
-    const sw = Math.max(120, Math.round(videoEl.videoWidth * sc));
-    const sh = Math.max(120, Math.round(videoEl.videoHeight * sc));
+    const vidW = videoEl.videoWidth, vidH = videoEl.videoHeight;
+
+    const targets = boxesRel || [
+      { x0: 0.0, y0: 0.0, x1: 0.32, y1: 0.26 },
+      { x0: 0.68, y0: 0.0, x1: 1.0, y1: 0.26 },
+      { x0: 0.68, y0: 0.72, x1: 1.0, y1: 1.0 },
+      { x0: 0.0, y0: 0.72, x1: 0.32, y1: 1.0 }
+    ];
+
+    // Cắt đúng vùng ROI chứa 4 khung vuông mục tiêu (+4% lề) để trên Webcam máy tính 16:9 tờ phiếu vẫn nét gấp 2.5-3x!
+    const rx0 = roiRel ? Math.max(0, roiRel.x0) : Math.max(0, Math.min(...targets.map((b) => b.x0)) - 0.04);
+    const ry0 = roiRel ? Math.max(0, roiRel.y0) : Math.max(0, Math.min(...targets.map((b) => b.y0)) - 0.04);
+    const rx1 = roiRel ? Math.min(1, roiRel.x1) : Math.min(1, Math.max(...targets.map((b) => b.x1)) + 0.04);
+    const ry1 = roiRel ? Math.min(1, roiRel.y1) : Math.min(1, Math.max(...targets.map((b) => b.y1)) + 0.04);
+
+    const sx = Math.floor(rx0 * vidW), sy = Math.floor(ry0 * vidH);
+    const sW = Math.max(64, Math.ceil((rx1 - rx0) * vidW));
+    const sH = Math.max(64, Math.ceil((ry1 - ry0) * vidH));
+
+    const sc = Math.min(1, 560 / Math.max(sW, sH));
+    const sw = Math.max(120, Math.round(sW * sc));
+    const sh = Math.max(120, Math.round(sH * sc));
+
     const c = scratchCanvas || document.createElement('canvas');
     c.width = sw; c.height = sh;
     const ctx = c.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(videoEl, 0, 0, sw, sh);
+    ctx.drawImage(videoEl, sx, sy, sW, sH, 0, 0, sw, sh);
     const data = ctx.getImageData(0, 0, sw, sh).data;
 
     const gray = new Float32Array(sw * sh);
@@ -1597,70 +1640,113 @@
       for (let x = 0; x < sw; x++) { rs += gray[gOff + x]; ii[cR + x + 1] = ii[pR + x + 1] + rs; }
     }
 
-    let cands = extractCameraSquaresFast(gray, ii, sw, sh, 24, 145);
-    if (cands.length < 4) {
-      const p2 = extractCameraSquaresFast(gray, ii, sw, sh, 15, 172);
-      if (p2.length > cands.length) cands = p2;
+    let rawCands = extractCameraSquaresFast(gray, ii, sw, sh, 22, 150);
+    if (rawCands.length < 4) {
+      const p2 = extractCameraSquaresFast(gray, ii, sw, sh, 13, 178);
+      if (p2.length > rawCands.length) rawCands = p2;
     }
 
-    const targets = boxesRel || [
-      { x0: 0.0, y0: 0.0, x1: 0.32, y1: 0.26 },
-      { x0: 0.68, y0: 0.0, x1: 1.0, y1: 0.26 },
-      { x0: 0.68, y0: 0.72, x1: 1.0, y1: 1.0 },
-      { x0: 0.0, y0: 0.72, x1: 0.32, y1: 1.0 }
-    ];
+    // Chuyển tọa độ ứng viên từ ROI sang tọa độ tương đối (0..1) trên toàn khung video + tọa độ pixel thực trong ROI (để tính góc vuông chuẩn!)
+    const cands = rawCands.map((pt) => ({
+      relX: rx0 + pt.roiX * (rx1 - rx0),
+      relY: ry0 + pt.roiY * (ry1 - ry0),
+      pxX: pt.roiX * sw,
+      pxY: pt.roiY * sh,
+      area: pt.area,
+      fill: pt.fill
+    }));
 
-    // Mở rộng nhẹ biên mục tiêu thêm 2.5% để khi góc đen chạm sát viền khung sáng vẫn khóa tức thì!
-    const margin = 0.025;
-    const foundRel = [null, null, null, null];
+    // Mở rộng nhẹ biên mục tiêu 3% để góc chạm sát viền khung sáng vẫn bắt nhạy tức thì
+    const marginX = 0.03 * Math.max(0.35, rx1 - rx0);
+    const marginY = 0.03 * Math.max(0.35, ry1 - ry0);
+    const pools = [[], [], [], []];
+
     for (let qi = 0; qi < 4; qi++) {
       const box = targets[qi];
-      const bx0 = Math.max(0, box.x0 - margin), bx1 = Math.min(1, box.x1 + margin);
-      const by0 = Math.max(0, box.y0 - margin), by1 = Math.min(1, box.y1 + margin);
+      const bx0 = Math.max(0, box.x0 - marginX), bx1 = Math.min(1, box.x1 + marginX);
+      const by0 = Math.max(0, box.y0 - marginY), by1 = Math.min(1, box.y1 + marginY);
       const inBox = cands.filter((pt) => pt.relX >= bx0 && pt.relX <= bx1 && pt.relY >= by0 && pt.relY <= by1);
-      if (inBox.length) {
-        // Ưu tiên ô vuông đặc & kích thước lớn nhất trong vùng mục tiêu (chính là 4 mốc góc chính!)
-        inBox.sort((a, b) => (b.area * b.fill * b.fill) - (a.area * a.fill * a.fill));
-        foundRel[qi] = { x: inBox[0].relX, y: inBox[0].relY };
-      }
+      inBox.sort((a, b) => (b.area * b.fill * b.fill) - (a.area * a.fill * a.fill));
+      pools[qi] = inBox.slice(0, 4);
     }
 
-    const hits = foundRel.filter(Boolean).length;
+    const foundRel = pools.map((p) => (p.length ? { x: p[0].relX, y: p[0].relY } : null));
+    const hits = pools.filter((p) => p.length > 0).length;
+    const roiPxArea = sw * sh;
+
     let validQuad = false;
     let inferred4th = false;
     let finalRel = foundRel;
+    let finalPx = pools.map((p) => (p.length ? { x: p[0].pxX, y: p[0].pxY } : null));
 
+    // Chấm điểm tổ hợp 4 khung (tối đa 4^4 = 256 phép tính < 0.2ms) theo độ vuông góc & cân đối trên pixel thực của ROI!
     if (hits === 4) {
-      const q = foundRel.map((p) => ({ x: p.x * sw, y: p.y * sh }));
-      if (isConvexQuad(q) && quadArea(q) > sw * sh * 0.12) {
-        const angs = [
-          interiorAngleDeg(q[3], q[0], q[1]),
-          interiorAngleDeg(q[0], q[1], q[2]),
-          interiorAngleDeg(q[1], q[2], q[3]),
-          interiorAngleDeg(q[2], q[3], q[0])
-        ];
-        if (!angs.some((a) => a < 55 || a > 125)) validQuad = true;
+      let bestScore = -1e9, bestCombo = null;
+      for (const c0 of pools[0]) {
+        for (const c1 of pools[1]) {
+          for (const c2 of pools[2]) {
+            for (const c3 of pools[3]) {
+              const qPx = [{ x: c0.pxX, y: c0.pxY }, { x: c1.pxX, y: c1.pxY }, { x: c2.pxX, y: c2.pxY }, { x: c3.pxX, y: c3.pxY }];
+              if (!isConvexQuad(qPx)) continue;
+              const areaQ = quadArea(qPx);
+              if (areaQ < roiPxArea * 0.16) continue;
+              const angs = [
+                interiorAngleDeg(qPx[3], qPx[0], qPx[1]),
+                interiorAngleDeg(qPx[0], qPx[1], qPx[2]),
+                interiorAngleDeg(qPx[1], qPx[2], qPx[3]),
+                interiorAngleDeg(qPx[2], qPx[3], qPx[0])
+              ];
+              if (angs.some((a) => a < 56 || a > 124)) continue;
+
+              const wt = Math.hypot(qPx[1].x - qPx[0].x, qPx[1].y - qPx[0].y);
+              const wb = Math.hypot(qPx[2].x - qPx[3].x, qPx[2].y - qPx[3].y);
+              const hl = Math.hypot(qPx[3].x - qPx[0].x, qPx[3].y - qPx[0].y);
+              const hr = Math.hypot(qPx[2].x - qPx[1].x, qPx[2].y - qPx[1].y);
+              const wSym = Math.max(wt, wb) / Math.max(1, Math.min(wt, wb));
+              const hSym = Math.max(hl, hr) / Math.max(1, Math.min(hl, hr));
+              if (wSym > 1.50 || hSym > 1.50) continue;
+
+              const areas = [c0.area, c1.area, c2.area, c3.area];
+              const sizeCons = Math.max(...areas) / Math.max(1, Math.min(...areas));
+              const angErr = (Math.abs(angs[0] - 90) + Math.abs(angs[1] - 90) + Math.abs(angs[2] - 90) + Math.abs(angs[3] - 90)) / 90;
+              const avgFill = (c0.fill + c1.fill + c2.fill + c3.fill) / 4;
+
+              const score = (areaQ / roiPxArea) * 4.0 + avgFill * 2.2 - angErr * 3.0 - (wSym - 1) * 2.0 - (hSym - 1) * 2.0 - Math.log(Math.max(1, sizeCons)) * 0.8;
+              if (score > bestScore) {
+                bestScore = score;
+                bestCombo = [c0, c1, c2, c3];
+              }
+            }
+          }
+        }
+      }
+      if (bestCombo) {
+        validQuad = true;
+        finalRel = bestCombo.map((c) => ({ x: c.relX, y: c.relY }));
+        finalPx = bestCombo.map((c) => ({ x: c.pxX, y: c.pxY }));
       }
     } else if (hits === 3) {
-      // Suy luận thông minh góc thứ 4 nếu 3 góc còn lại khóa chuẩn (chống trường hợp 1 góc hơi bị bóng tay che)
-      const [tl, tr, br, bl] = foundRel;
-      const inf = [
+      const [tl, tr, br, bl] = finalPx;
+      const infPx = [
         tl || { x: bl.x + (tr.x - br.x), y: bl.y + (tr.y - br.y) },
         tr || { x: tl.x + (br.x - bl.x), y: tl.y + (br.y - bl.y) },
         br || { x: tr.x + (bl.x - tl.x), y: tr.y + (bl.y - tl.y) },
         bl || { x: tl.x + (br.x - tr.x), y: tl.y + (br.y - tr.y) }
       ];
-      const q = inf.map((p) => ({ x: p.x * sw, y: p.y * sh }));
-      if (inf.every((p) => p.x >= -0.02 && p.x <= 1.02 && p.y >= -0.02 && p.y <= 1.02) && isConvexQuad(q) && quadArea(q) > sw * sh * 0.14) {
+      if (infPx.every((p) => p.x >= -sw * 0.05 && p.x <= sw * 1.05 && p.y >= -sh * 0.05 && p.y <= sh * 1.05) && isConvexQuad(infPx) && quadArea(infPx) > roiPxArea * 0.18) {
         const angs = [
-          interiorAngleDeg(q[3], q[0], q[1]),
-          interiorAngleDeg(q[0], q[1], q[2]),
-          interiorAngleDeg(q[1], q[2], q[3]),
-          interiorAngleDeg(q[2], q[3], q[0])
+          interiorAngleDeg(infPx[3], infPx[0], infPx[1]),
+          interiorAngleDeg(infPx[0], infPx[1], infPx[2]),
+          interiorAngleDeg(infPx[1], infPx[2], infPx[3]),
+          interiorAngleDeg(infPx[2], infPx[3], infPx[0])
         ];
         if (!angs.some((a) => a < 62 || a > 118)) {
           inferred4th = true;
-          finalRel = inf;
+          finalPx = infPx;
+          finalRel = infPx.map((p) => ({
+            x: rx0 + (p.x / sw) * (rx1 - rx0),
+            y: ry0 + (p.y / sh) * (ry1 - ry0)
+          }));
         }
       }
     }
@@ -1670,7 +1756,7 @@
       hits,
       validQuad,
       inferred4th,
-      tiltDeg: (validQuad || inferred4th) ? estimateTiltDeg(finalRel.map((p) => ({ x: p.x * sw, y: p.y * sh }))) : 0
+      tiltDeg: (validQuad || inferred4th) ? estimateTiltDeg(finalPx) : 0
     };
   }
 

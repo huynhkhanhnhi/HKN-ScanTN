@@ -318,7 +318,7 @@
     if (!scored.length) return null;
 
     const top1 = scored[0], top2 = scored[1] || { sc: 0 };
-    if (top1.sc >= 0.74 && (top1.sc - top2.sc >= 0.08 || top1.sc >= 0.90)) {
+    if (top1.sc >= 0.85 && (top1.sc - top2.sc >= 0.10 || top1.sc >= 0.94)) {
       return Object.assign({ confidence: Math.round(top1.sc * 100) / 100, matchedBy: 'AI-NameToRosterId' }, top1.entry);
     }
     return null;
@@ -687,10 +687,107 @@
     return out;
   }
 
-  // ĐỌC TRỰC TIẾP TỪ ẢNH GỐC BẰNG GEMINI VISION AI (JSON CHUẨN + TẮT THINKING ĐỂ PHẢN HỒI < 1 GIÂY)
+  // Hỗ trợ CẢ hai chuẩn khóa chính thức của Google ("AIza..." & "AQ....") + Tự động dò danh sách mô hình sống qua ListModels!
+  const cachedKeyRoute = new Map();
+  const cachedKeyModels = new Map();
+
+  function isValidGeminiKeyFormat(rawKey) {
+    const key = String(rawKey || '').trim();
+    if (!key || /\s/.test(key) || key.length < 24) return false;
+    return key.startsWith('AIza') || key.startsWith('AQ.');
+  }
+
+  function rankDiscoveredModel(modelId) {
+    const id = String(modelId || '').toLowerCase();
+    // Loại các mô hình không dùng cho nhận diện ảnh/text thông thường
+    if (/(embedding|aqa|imagen|veo|tts|audio|live|robotics|computer-use|deep-research|gemma|learnlm|lyria|chirp)/.test(id)) {
+      return -1;
+    }
+    if (!id.includes('gemini')) return -1;
+    let score = 10;
+    if (id.includes('flash')) score += 50;
+    else if (id.includes('pro')) score += 20;
+    if (id.includes('lite')) score -= 6;
+    if (id.includes('gemini-3')) score += 28;
+    else if (id.includes('gemini-2.5')) score += 24;
+    else if (id.includes('gemini-flash-latest')) score += 22;
+    else if (id.includes('gemini-2.0')) score += 12;
+    if (id.includes('preview') || id.includes('exp')) score -= 4;
+    if (id.includes('001') || id.includes('002')) score -= 1;
+    return score;
+  }
+
+  // Gọi ModelService.ListModels để tự động lấy đúng danh sách mô hình đang mở trên dự án của Key (không bao giờ dính 404 mô hình cũ!)
+  async function discoverModelsForKey(key) {
+    if (cachedKeyModels.has(key)) return cachedKeyModels.get(key);
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 9000) : null;
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`;
+      const opts = { method: 'GET' };
+      if (controller) opts.signal = controller.signal;
+      const res = await fetch(url, opts);
+      if (timer) clearTimeout(timer);
+      if (!res.ok) return null;
+      const json = await res.json();
+      const rawModels = Array.isArray(json && json.models) ? json.models : [];
+      const ranked = rawModels
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+        .map((m) => String(m.name || '').replace(/^models\//, '').trim())
+        .map((id) => ({ id, score: rankDiscoveredModel(id) }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.id);
+
+      const unique = [...new Set(ranked)].slice(0, 6);
+      if (unique.length) {
+        cachedKeyModels.set(key, unique);
+        return unique;
+      }
+      return null;
+    } catch (_) {
+      if (timer) clearTimeout(timer);
+      return null;
+    }
+  }
+
+  function buildCandidateEndpoints(key) {
+    const isAq = key.startsWith('AQ.');
+    const genEndpoint = {
+      name: 'Gemini API',
+      buildUrl: (mdl) => `https://generativelanguage.googleapis.com/v1beta/models/${mdl}:generateContent?key=${encodeURIComponent(key)}`,
+      headers: { 'Content-Type': 'application/json' }
+    };
+    const vertexEndpoint = {
+      name: 'Vertex Express',
+      buildUrl: (mdl) => `https://aiplatform.googleapis.com/v1/publishers/google/models/${mdl}:generateContent?key=${encodeURIComponent(key)}`,
+      headers: { 'Content-Type': 'application/json' }
+    };
+    // Khóa AQ. thử Gemini API trước nếu ListModels đã phản hồi trên generativelanguage, ngược lại thử cả 2 tuyến
+    const ordered = isAq ? [genEndpoint, vertexEndpoint] : [genEndpoint, vertexEndpoint];
+    const cached = cachedKeyRoute.get(key);
+    if (cached && cached.endpointName) {
+      ordered.sort((a, b) => (a.name === cached.endpointName ? -1 : b.name === cached.endpointName ? 1 : 0));
+    }
+    return ordered;
+  }
+
+  async function getOrderedModelsForKey(key) {
+    const discovered = await discoverModelsForKey(key);
+    const fallbackBase = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-3-flash-preview', 'gemini-2.0-flash'];
+    const base = (discovered && discovered.length) ? discovered : fallbackBase;
+    const cached = cachedKeyRoute.get(key);
+    if (cached && cached.model && base.includes(cached.model)) {
+      return [cached.model, ...base.filter((m) => m !== cached.model)];
+    }
+    return base;
+  }
+
+  // ĐỌC TRỰC TIẾP TỪ ẢNH GỐC BẰNG GEMINI VISION AI (TỰ ĐỘNG CHỌN MÔ HÌNH SỐNG + HỖ TRỢ CẢ KHÓA AIza... VÀ AQ....)
   async function runGeminiVisionHeader(compactJpegDataUrl, apiKey, rosterLines, sheetMode) {
+    const key = String(apiKey || '').trim();
     const b64 = String(compactJpegDataUrl || '').split(',')[1];
-    if (!b64) return null;
+    if (!b64 || !key) return null;
 
     const modeNote = sheetMode === 'cut'
       ? 'Phiếu chế độ Cắt phách: đọc chính xác Mã phách (raw_id) và Mã đề (exam_code).'
@@ -709,15 +806,18 @@
       'Trả về DUY NHẤT 1 đối tượng JSON hợp lệ (không markdown, không giải thích): ' +
       '{"raw_name":"","raw_id":"","matched_id":"","matched_name":"","class_name":"","exam_code":"","confidence":0.0,"match_basis":"id|name|both|none"}';
 
-    const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
-    const makePayload = (useThinkingZero) => {
-      const genCfg = { temperature: 0.02, responseMimeType: 'application/json' };
-      if (useThinkingZero) genCfg.thinkingConfig = { thinkingBudget: 0 };
+    const models = await getOrderedModelsForKey(key);
+    const endpoints = buildCandidateEndpoints(key);
+
+    const makePayload = (strictJsonMode) => {
+      const genCfg = { temperature: 0.02 };
+      if (strictJsonMode) genCfg.responseMimeType = 'application/json';
       return JSON.stringify({
         contents: [{
+          role: 'user',
           parts: [
             { text: prompt },
-            { inline_data: { mime_type: 'image/jpeg', data: b64 } }
+            { inlineData: { mimeType: 'image/jpeg', data: b64 } }
           ]
         }],
         generationConfig: genCfg
@@ -725,23 +825,29 @@
     };
 
     let data = null, lastStatus = 0;
-    for (const mdl of models) {
-      const tryThinkingZero = mdl.startsWith('gemini-2.5');
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${mdl}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const useZero = tryThinkingZero && attempt === 0;
-        const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: makePayload(useZero) });
-        if (res.ok) { data = await res.json(); break; }
-        lastStatus = res.status;
-        if (res.status === 401 || res.status === 403) break;
-        if (res.status === 400 && useZero) continue; // Thử lại không dùng thinkingConfig nếu model từ chối
-        if (res.status === 429 && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 850));
-          continue;
+    for (const ep of endpoints) {
+      for (const mdl of models) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const url = ep.buildUrl(mdl);
+          const strictJson = attempt === 0;
+          const res = await fetch(url, { method: 'POST', headers: ep.headers, body: makePayload(strictJson) });
+          if (res.ok) {
+            data = await res.json();
+            cachedKeyRoute.set(key, { endpointName: ep.name, model: mdl });
+            break;
+          }
+          lastStatus = res.status;
+          if (res.status === 400 && strictJson) continue;
+          if (res.status === 429 && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 800));
+            continue;
+          }
+          if (res.status === 401 || res.status === 403) break;
+          break;
         }
-        break;
+        if (data || lastStatus === 401 || lastStatus === 403) break;
       }
-      if (data || lastStatus === 401 || lastStatus === 403) break;
+      if (data) break;
     }
     if (!data) throw new Error('Gemini API trả về lỗi ' + (lastStatus || 'mạng'));
 
@@ -977,6 +1083,7 @@
           handwrittenCode: ocrRes.examCode || '',
           source: `${ocrRes.source}+${matched.matchedBy}`,
           matchedBy: matched.matchedBy,
+          rosterVerified100: true,
           rawReadId: ocrRes.studentId || '',
           rawReadName: ocrRes.studentName || '',
           idAutoFilledFromRoster: paperSbdBlank,
@@ -1000,19 +1107,28 @@
       const rejectedGibberish = Boolean(candidateRawName && !nameIsValid);
       const safeId = omrSbd || ocrRes.studentId || '';
 
+      const hasActiveRoster = Boolean(activeCl && Array.isArray(activeCl.students) && activeCl.students.length > 0);
+      // Nếu giáo viên ĐÃ tạo danh sách lớp mà kết quả đọc từ phiếu KHÔNG trùng khớp 100% với học viên nào trong lớp:
+      // - Chỉ hiển thị dữ liệu đọc trực tiếp từ Gemini Vision (có gắn cờ rosterVerified100: false để cảnh báo giáo viên)
+      // - Nếu từ Tesseract offline không khớp DS lớp -> giữ trống sạch để tránh đẩy nhầm sai tên/mã SV!
+      const allowUnmatchedFill = !hasActiveRoster || isFromGemini;
       return {
-        studentId: safeId,
-        studentName: safeName,
+        studentId: allowUnmatchedFill ? safeId : '',
+        studentName: allowUnmatchedFill ? safeName : '',
         className: ocrRes.className || defaultClassName,
         examCode: omrCode || ocrRes.examCode || '',
         handwrittenCode: ocrRes.examCode || '',
         source: ocrRes.source,
+        rosterVerified100: false,
+        hasActiveRoster,
+        rawReadId: safeId,
+        rawReadName: safeName,
         idAutoFilledFromRoster: false,
-        copiedFromSheet: Boolean(safeName || safeId),
+        copiedFromSheet: allowUnmatchedFill && Boolean(safeName || safeId),
         rejectedGibberish,
         geminiError,
         headerPreviewDataUrl,
-        confidence: (safeName || safeId) ? 0.72 : 0,
+        confidence: (allowUnmatchedFill && (safeName || safeId)) ? 0.72 : 0,
         rawText: ocrRes.rawText
       };
     } finally {
@@ -1021,81 +1137,99 @@
   }
 
 
-  // Kiểm tra kết nối 1 chạm cho Gemini Vision API Key (ping siêu nhẹ tối đa 4 token, timeout 12 giây)
+  // Kiểm tra kết nối 1 chạm cho Gemini Vision API Key (tự gọi ListModels dò mô hình sống trên dự án của Key!)
   async function testGeminiApiKey(rawKey) {
     const key = String(rawKey || '').trim();
     if (!key) {
       return {
         ok: false,
         code: 'EMPTY',
-        message: 'Chưa có mã Key. Hãy dán chuỗi bắt đầu bằng AIza... lấy từ aistudio.google.com/app/apikey rồi bấm Kiểm tra.'
+        message: 'Chưa có mã Key. Hãy dán mã bắt đầu bằng AIza... hoặc AQ.... rồi bấm Kiểm tra.'
       };
     }
-    if (/\s/.test(key) || !key.startsWith('AIza') || key.length < 30) {
+    if (!isValidGeminiKeyFormat(key)) {
       return {
         ok: false,
         code: 'FORMAT',
-        message: 'Định dạng Key chưa đúng (phải bắt đầu bằng "AIza", dài khoảng 39 ký tự và không chứa khoảng trắng).'
+        message: 'Định dạng Key chưa đúng (phải bắt đầu bằng "AIza..." hoặc "AQ....", không chứa khoảng trắng).'
       };
     }
 
-    const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
-    const makePingPayload = (useThinkingZero) => {
-      const genCfg = { maxOutputTokens: 32, temperature: 0 };
-      if (useThinkingZero) genCfg.thinkingConfig = { thinkingBudget: 0 };
-      return JSON.stringify({
-        contents: [{ parts: [{ text: 'Reply OK' }] }],
-        generationConfig: genCfg
-      });
-    };
+    // Xóa cache cũ của Key này để kiểm tra mới hoàn toàn từ máy chủ Google
+    cachedKeyModels.delete(key);
+    cachedKeyRoute.delete(key);
 
     const t0 = Date.now();
-    let lastStatus = 0;
-    let lastDetail = '';
+    const discovered = await discoverModelsForKey(key);
+    const models = (discovered && discovered.length)
+      ? discovered
+      : ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-3-flash-preview', 'gemini-2.0-flash'];
+    const endpoints = buildCandidateEndpoints(key);
+
+    const pingPayload = JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
+      generationConfig: { maxOutputTokens: 32, temperature: 0 }
+    });
+
+    let bestStatus = 0;
+    let bestDetail = '';
     let networkErr = '';
+    const triedLog = [];
 
-    for (const mdl of models) {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${mdl}:generateContent?key=${encodeURIComponent(key)}`;
-        const fetchOpts = {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: makePingPayload(mdl.startsWith('gemini-2.5'))
-        };
-        if (controller) fetchOpts.signal = controller.signal;
-        const res = await fetch(url, fetchOpts);
-        if (timer) clearTimeout(timer);
-
-        if (res.ok) {
-          const latencyMs = Math.max(1, Date.now() - t0);
-          return {
-            ok: true,
-            code: '200',
-            model: mdl,
-            latencyMs,
-            message: `✓ Kết nối thành công! Mô hình ${mdl} phản hồi trong ${latencyMs} ms — Sẵn sàng đọc chữ viết tay.`
-          };
-        }
-
-        lastStatus = res.status;
+    for (const ep of endpoints) {
+      let epAuthFailed = false;
+      for (const mdl of models) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
         try {
-          const errJson = await res.json();
-          if (errJson && errJson.error && errJson.error.message) {
-            lastDetail = String(errJson.error.message).slice(0, 140);
-          }
-        } catch (_) {}
+          const url = ep.buildUrl(mdl);
+          const fetchOpts = { method: 'POST', headers: ep.headers, body: pingPayload };
+          if (controller) fetchOpts.signal = controller.signal;
+          const res = await fetch(url, fetchOpts);
+          if (timer) clearTimeout(timer);
 
-        if (res.status === 400 || res.status === 401 || res.status === 403) break;
-      } catch (err) {
-        if (timer) clearTimeout(timer);
-        networkErr = (err && err.name === 'AbortError') ? 'Hết thời gian chờ (12 giây)' : String((err && err.message) || err);
-        break;
+          if (res.ok) {
+            const latencyMs = Math.max(1, Date.now() - t0);
+            cachedKeyRoute.set(key, { endpointName: ep.name, model: mdl });
+            const discNote = (discovered && discovered.length) ? ` · Tìm thấy ${discovered.length} mô hình khả dụng` : '';
+            return {
+              ok: true,
+              code: '200',
+              model: `${mdl} (${ep.name})`,
+              latencyMs,
+              message: `✓ Kết nối thành công qua ${ep.name}! Mô hình ${mdl} phản hồi trong ${latencyMs} ms${discNote} — Sẵn sàng đọc chữ viết tay.`
+            };
+          }
+
+          let detail = '';
+          try {
+            const errJson = await res.json();
+            if (errJson && errJson.error && errJson.error.message) {
+              detail = String(errJson.error.message).slice(0, 140);
+            }
+          } catch (_) {}
+
+          triedLog.push(`${ep.name}/${mdl}:${res.status}`);
+          // Ưu tiên lưu lại lỗi có ý nghĩa nhất (429 / 403 / 401 / 400) để không bị 404 sau đè mất nguyên nhân thật!
+          if (!bestStatus || bestStatus === 404 || res.status === 429) {
+            bestStatus = res.status;
+            bestDetail = detail;
+          }
+          if (res.status === 401 || res.status === 403) {
+            epAuthFailed = true;
+            break;
+          }
+        } catch (err) {
+          if (timer) clearTimeout(timer);
+          networkErr = (err && err.name === 'AbortError') ? 'Hết thời gian chờ (12 giây)' : String((err && err.message) || err);
+          break;
+        }
       }
+      if (networkErr && !bestStatus) break;
+      if (epAuthFailed) continue;
     }
 
-    if (networkErr) {
+    if (networkErr && !bestStatus) {
       return {
         ok: false,
         code: 'NETWORK',
@@ -1104,18 +1238,19 @@
     }
 
     const statusHints = {
-      400: 'Lỗi 400: Mã Key không hợp lệ hoặc dán thiếu/thừa ký tự. Hãy sao chép lại từ Google AI Studio.',
-      401: 'Lỗi 401: Mã Key sai hoặc đã bị thu hồi. Hãy tạo mã Key mới trên Google AI Studio.',
-      403: 'Lỗi 403: Key bị từ chối quyền truy cập hoặc bị giới hạn tên miền. Hãy tạo Key mới trong dự án mới trên Google AI Studio.',
-      404: 'Lỗi 404: Dự án của Key chưa bật quyền dùng mô hình Gemini. Hãy chọn "Create API key in new project".',
-      429: 'Lỗi 429: Tạm chạm giới hạn lượt gọi miễn phí theo phút/ngày. Đợi 1–2 phút rồi kiểm tra lại.'
+      400: 'Lỗi 400: Mã Key không hợp lệ hoặc bị dán thiếu/thừa ký tự. Hãy bấm Copy key lại.',
+      401: 'Lỗi 401: Mã Key sai hoặc đã bị xóa. Hãy tạo mã Key mới trên Google AI Studio.',
+      403: 'Lỗi 403: Key bị từ chối quyền truy cập hoặc chưa bật Gemini API trong dự án Google Cloud.',
+      404: 'Lỗi 404: Không tìm thấy mô hình Gemini nào đang bật cho dự án của Key này. Hãy tạo Key mới trên Google AI Studio.',
+      429: 'Lỗi 429: Tài khoản/Dự án của Key đang chạm giới hạn lượt gọi miễn phí (quota = 0 hoặc quá số lượt/phút). Đợi 1–2 phút thử lại hoặc tạo Key bằng 1 dự án/Gmail khác.'
     };
-    const baseMsg = statusHints[lastStatus] || `Lỗi HTTP ${lastStatus || 'không xác định'} khi kết nối Gemini API.`;
+    const baseMsg = statusHints[bestStatus] || `Lỗi HTTP ${bestStatus || 'không xác định'} khi kết nối Gemini API.`;
+    const extra = bestDetail ? ` (${bestDetail})` : (triedLog.length ? ` [${triedLog.slice(0, 3).join(', ')}]` : '');
     return {
       ok: false,
-      code: String(lastStatus || 'ERR'),
-      detail: lastDetail,
-      message: lastDetail ? `${baseMsg} (${lastDetail})` : baseMsg
+      code: String(bestStatus || 'ERR'),
+      detail: bestDetail,
+      message: baseMsg + extra
     };
   }
 

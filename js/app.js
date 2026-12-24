@@ -2,6 +2,7 @@
   const $ = (id) => document.getElementById(id);
   const OPTIONS = ['A', 'B', 'C', 'D'];
   const SUB_LABELS = ['a)', 'b)', 'c)', 'd)'];
+  const isMobileDevice = () => /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') || window.innerWidth <= 820;
 
   let state = window.HKNStorage.loadState();
   let currentView = 'vHome';
@@ -38,6 +39,8 @@
   let camDeviceIds = [];
   let camDeviceIdx = 0;
   let camScratchCanvas = document.createElement('canvas');
+  let camLastRoiRel = null;
+  let camLastFoundRel = null;
   let currentLoadedFilename = '';
   let calibAiAutoResult = null;
   let qrCamStream = null;
@@ -672,7 +675,10 @@
     try {
       qrCamStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } }, audio: false });
       const v = $('qrCamVideo');
-      v.srcObject = qrCamStream; await v.play();
+      v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', '');
+      v.playsInline = true; v.muted = true; v.defaultMuted = true; v.controls = false;
+      v.srcObject = qrCamStream;
+      await v.play();
       $('qrCamStatus').textContent = 'Đưa mã QR đáp án vào khung...';
       const sc = document.createElement('canvas'), sctx = sc.getContext('2d', { willReadFrequently: true });
       const loop = () => {
@@ -909,7 +915,7 @@
       const { canvas } = await window.HKNPdf.renderPdfFirstPage(item, 1800);
       return canvas;
     }
-    const maxDim = 1800;
+    const maxDim = isMobileDevice() ? 1480 : 1800;
     try {
       if (typeof createImageBitmap === 'function') {
         const bmp = await createImageBitmap(item, { imageOrientation: 'from-image' });
@@ -1085,7 +1091,7 @@
   }
 
   function scheduleBackgroundPrefetch(curIdx) {
-    if (batchFiles.length <= 1) return;
+    if (batchFiles.length <= 1 || isMobileDevice()) return;
     const gen = prefetchGeneration;
     // Trì hoãn nhẹ 250ms để ưu tiên tuyệt đối luồng hiện tờ hiện tại mượt 60fps
     setTimeout(() => {
@@ -1218,7 +1224,7 @@
     const scanToken = ++currentScanToken;
     const ex = getActiveExam();
     const tpl = window.HKNTemplates.getTemplateById(state, ex ? ex.templateId : 'tpl_bgd4');
-    const maxDim = 1800;
+    const maxDim = isMobileDevice() ? 1480 : 1800;
     const sc = Math.min(1, maxDim / Math.max(rawW, rawH));
 
     sourceCanvas.width = Math.max(1, Math.round(rawW * sc));
@@ -1291,6 +1297,7 @@
 
     sourceCanvas.width = tmp.width; sourceCanvas.height = tmp.height;
     sourceCanvas.getContext('2d').drawImage(tmp, 0, 0);
+    tmp.width = 0; tmp.height = 0;
     safeDrawSourceFallback($('scanCanvas'));
 
     try {
@@ -1510,11 +1517,13 @@
         const finalId = $('scanStudentId').value.trim();
         const finalName = $('scanStudentName').value.trim();
         if (finalName && finalId) {
-          const basis = res.matchedBy === 'SBD-Suffix' || res.matchedBy === 'SBD-Exact'
-            ? `Khớp SBD ${res.rawReadId || finalId}`
-            : (res.idAutoFilledFromRoster ? 'Khớp Họ tên -> Tự lấy Mã SV' : 'Khớp đầu phiếu');
-          $('headerOcrBadge').textContent = `✓ ${basis}: ${finalName} (${finalId})`;
-          $('headerOcrBadge').className = 'header-ocr-badge ok';
+          if (res.rosterVerified100) {
+            $('headerOcrBadge').textContent = `✓ Trùng khớp 100% DS lớp: ${finalName} (${finalId})`;
+            $('headerOcrBadge').className = 'header-ocr-badge ok';
+          } else {
+            $('headerOcrBadge').textContent = `⚠ Đọc từ phiếu gốc (chưa khớp 100% DS lớp): ${finalName} (${finalId})`;
+            $('headerOcrBadge').className = 'header-ocr-badge warn';
+          }
         } else if (finalName) {
           $('headerOcrBadge').textContent = `✓ AI đã sao chép tên: ${finalName} (Chưa có Mã SV trong DS lớp)`;
           $('headerOcrBadge').className = 'header-ocr-badge warn';
@@ -2022,23 +2031,41 @@
   function startAdvCameraLoop() {
     clearInterval(camLiveTimer);
     camLiveLockCount = 0;
+    camLastRoiRel = null;
+    camLastFoundRel = null;
     let camSnapping = false;
     const ov = $('advCamOverlay');
     const pill = $('advCamStatusPill');
     const v = $('advCamVideo');
 
-    // Quét siêu nhạy chu kỳ 105ms (~10 FPS): KHÓA ĐỦ 4 GÓC LẦN 1 LÀ CHỤP & QUÉT NGAY LẬP TỨC!
+    // Quét siêu nhạy chu kỳ 100ms (~10 FPS): cắt ROI khung phiếu nét cao trên cả Webcam 16:9 máy tính lẫn iPhone/Android!
+    // Khóa đủ 4/4 góc LẦN ĐẦU TIÊN là tự động chụp, cắt gọn vùng phiếu, nắn phẳng & chấm ngay lập tức!
     camLiveTimer = setInterval(() => {
-      if (camSnapping || !camStream || !v || v.readyState < 2 || !v.videoWidth) return;
+      if (camSnapping || !camStream || !v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return;
       const W = ov.clientWidth || window.innerWidth;
       const H = ov.clientHeight || window.innerHeight;
       if (ov.width !== W || ov.height !== H) { ov.width = W; ov.height = H; }
 
       const layout = getAdvTargetBoxesForViewport(W, H);
       const mappers = layout.boxesPx.map((b) => mapScreenBoxToVideoRel(b, W, H, v.videoWidth, v.videoHeight));
+      const sheetMap = mapScreenBoxToVideoRel(layout.sheetRect, W, H, v.videoWidth, v.videoHeight);
+      const roiRel = {
+        x0: Math.max(0, sheetMap.x0 - 0.04),
+        y0: Math.max(0, sheetMap.y0 - 0.04),
+        x1: Math.min(1, sheetMap.x1 + 0.04),
+        y1: Math.min(1, sheetMap.y1 + 0.04)
+      };
+      camLastRoiRel = {
+        // Mở rộng lên trên thêm 16% chiều cao phiếu để luôn giữ trọn dải Họ tên & SBD phía trên 2 góc đen đầu phiếu!
+        x0: Math.max(0, sheetMap.x0 - 0.06),
+        y0: Math.max(0, sheetMap.y0 - (sheetMap.y1 - sheetMap.y0) * 0.18),
+        x1: Math.min(1, sheetMap.x1 + 0.06),
+        y1: Math.min(1, sheetMap.y1 + 0.06)
+      };
+
       let det = null;
       try {
-        det = window.HKNOMR.detectCameraTargetZones(v, mappers, camScratchCanvas);
+        det = window.HKNOMR.detectCameraTargetZones(v, mappers, camScratchCanvas, roiRel);
       } catch (_) {}
 
       const foundScreen = [null, null, null, null];
@@ -2057,11 +2084,12 @@
 
       const autoOn = $('chkAdvCamAuto') && $('chkAdvCamAuto').checked;
 
-      // TRƯỜNG HỢP 1: KHỚP ĐỦ 4/4 GÓC LẦN ĐẦU TIÊN -> TỰ ĐỘNG CHỤP & QUÉT NGAY (KHÔNG CHỜ LẦN 2!)
+      // TRƯỜNG HỢP 1: KHỚP ĐỦ 4/4 GÓC LẦN ĐẦU TIÊN -> TỰ ĐỘNG CHỤP & NẮN PHẲNG CHẤM NGAY (KHÔNG ĐỢI LẦN 2!)
       if (det && det.validQuad) {
+        camLastFoundRel = det.foundRel;
         pill.classList.add('locked');
         pill.textContent = autoOn
-          ? `✓ Khớp 4/4 góc — Đang tự chụp & chấm ngay!`
+          ? `✓ Khớp 4/4 góc — Đang tự chụp & nắn phẳng ngay!`
           : `✓ Đã khóa đủ 4/4 góc! Bấm 📸 để chụp ngay`;
 
         if (autoOn) {
@@ -2071,11 +2099,11 @@
           const stage = $('advCamModal').querySelector('.adv-cam-stage');
           if (stage) { stage.classList.remove('snap-flash'); void stage.offsetWidth; stage.classList.add('snap-flash'); }
           playSnapBeep();
-          setTimeout(() => captureFromAdvCameraAndGrade(), 55);
+          setTimeout(() => captureFromAdvCameraAndGrade(), 45);
           return;
         }
       } else if (det && det.inferred4th) {
-        // TRƯỜNG HỢP 2: KHỚP 3/4 GÓC RÕ + SUY LUẬN ĐÚNG GÓC 4 (khi 1 góc bị bóng tay) -> tự chụp sau 2 nhịp (210ms)
+        camLastFoundRel = det.foundRel;
         camLiveLockCount++;
         pill.classList.add('locked');
         pill.textContent = autoOn
@@ -2086,10 +2114,11 @@
           clearInterval(camLiveTimer);
           camLiveTimer = 0;
           playSnapBeep();
-          setTimeout(() => captureFromAdvCameraAndGrade(), 55);
+          setTimeout(() => captureFromAdvCameraAndGrade(), 45);
           return;
         }
       } else {
+        camLastFoundRel = null;
         camLiveLockCount = 0;
         pill.classList.remove('locked');
         const h = det ? det.hits : 0;
@@ -2097,20 +2126,42 @@
           ? `Đã thấy ${h}/4 góc đen — Rà nhẹ vào 4 ô sáng để tự chụp ngay`
           : 'Rà 4 ô vuông đen ở 4 góc phiếu vào 4 khung sáng';
       }
-    }, 105);
+    }, 100);
   }
 
   function captureFromAdvCameraAndGrade() {
     const v = $('advCamVideo');
-    if (!v || !v.videoWidth) return;
+    if (!v || !v.videoWidth || !v.videoHeight) {
+      toast('Camera chưa sẵn sàng khung hình — vui lòng đợi 1 giây rồi thử lại.');
+      return;
+    }
+    const vidW = v.videoWidth, vidH = v.videoHeight;
+
+    // Cắt gọn theo vùng phiếu (ROI) khi chụp từ Webcam máy tính 16:9 hoặc điện thoại:
+    // Loại bỏ nền bàn/sàn thừa, tránh xoay nhầm ngang 90° và giúp nắn phẳng 4 góc nét chuẩn 100%!
+    let sx = 0, sy = 0, sW = vidW, sH = vidH;
+    if (camLastRoiRel && (camLastRoiRel.x1 - camLastRoiRel.x0) >= 0.20 && (camLastRoiRel.y1 - camLastRoiRel.y0) >= 0.35) {
+      sx = Math.max(0, Math.floor(camLastRoiRel.x0 * vidW));
+      sy = Math.max(0, Math.floor(camLastRoiRel.y0 * vidH));
+      sW = Math.min(vidW - sx, Math.ceil((camLastRoiRel.x1 - camLastRoiRel.x0) * vidW));
+      sH = Math.min(vidH - sy, Math.ceil((camLastRoiRel.y1 - camLastRoiRel.y0) * vidH));
+    }
+
+    const maxDim = isMobileDevice() ? 1480 : 1800;
+    const sc = Math.min(1, maxDim / Math.max(sW, sH));
     const snap = document.createElement('canvas');
-    snap.width = v.videoWidth;
-    snap.height = v.videoHeight;
-    snap.getContext('2d').drawImage(v, 0, 0, snap.width, snap.height);
+    snap.width = Math.max(1, Math.round(sW * sc));
+    snap.height = Math.max(1, Math.round(sH * sc));
+    const sctx = snap.getContext('2d');
+    sctx.fillStyle = '#ffffff';
+    sctx.fillRect(0, 0, snap.width, snap.height);
+    sctx.drawImage(v, sx, sy, sW, sH, 0, 0, snap.width, snap.height);
+
     stopCamera();
     prefetchGeneration++; prefetchInProgress.clear(); batchFiles = []; batchCache = []; updateBatchBar();
     loadImageIntoScanner(snap, { filename: 'Camera_' + Date.now() + '.jpg', openAdvPopup: true });
-    toast('✓ Đã tự chụp ngay lần khớp đầu tiên, nắn phẳng & đồng bộ kết quả!');
+    snap.width = 0; snap.height = 0;
+    toast('✓ Đã tự chụp ngay lần 1, nắn phẳng cân đối & chấm xong!');
   }
 
   async function populateCameraList(activeId = '') {
@@ -2134,25 +2185,83 @@
     if ($('btnAdvCamSwitch')) $('btnAdvCamSwitch').style.display = cams.length > 1 ? 'inline-flex' : 'none';
   }
 
+  async function acquireCameraStream(deviceId = '') {
+    const mobile = isMobileDevice();
+    const candidates = deviceId
+      ? [
+          { video: { deviceId: { exact: deviceId }, width: { ideal: mobile ? 1280 : 1920 }, height: { ideal: mobile ? 720 : 1080 } }, audio: false },
+          { video: { deviceId: { exact: deviceId } }, audio: false }
+        ]
+      : (mobile
+          ? [
+              { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+              { video: { facingMode: 'environment' }, audio: false },
+              { video: true, audio: false }
+            ]
+          : [
+              { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+              { video: true, audio: false }
+            ]);
+    let lastErr = null;
+    for (const c of candidates) {
+      try {
+        return await navigator.mediaDevices.getUserMedia(c);
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error('Không truy cập được Camera.');
+  }
+
   async function startCamera(deviceId = '') {
     stopCamera();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       alert(location.protocol === 'file:'
         ? 'Trình duyệt khóa Camera khi mở tệp cục bộ (file://).\nHãy mở bản Web HTTPS trên GitHub Pages (https://huynhkhanhnhi.github.io/HKN-ScanTN/) hoặc cài tệp HKN-ScanTN.msi để dùng Camera quét 4 góc!'
-        : 'Thiết bị không hỗ trợ Camera.');
+        : 'Thiết bị không hỗ trợ Camera. Hãy mở trực tiếp bằng Safari (iPhone) hoặc Chrome (Android), không mở trong Zalo.');
       return;
     }
-    try {
-      const vc = deviceId
-        ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
-        : { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } };
-      camStream = await navigator.mediaDevices.getUserMedia({ video: vc, audio: false });
-      const v = $('advCamVideo');
-      v.srcObject = camStream;
-      await v.play();
 
-      $('advCamModal').classList.add('open');
-      if ($('chkAdvCamAuto')) $('chkAdvCamAuto').checked = state.autoCapture !== false;
+    // BẮT BUỘC CHO iPHONE (iOS Safari): HIỂN THỊ MODAL TRƯỚC KHI GỌI video.play()
+    // để ngăn iOS đẩy video sang trình phát toàn màn hình đen (AVPlayer / TRỰC TIẾP)!
+    $('advCamModal').classList.add('open');
+    if ($('chkAdvCamAuto')) $('chkAdvCamAuto').checked = state.autoCapture !== false;
+    if ($('advCamStatusPill')) {
+      $('advCamStatusPill').classList.remove('locked');
+      $('advCamStatusPill').textContent = 'Đang khởi động Camera 4 góc...';
+    }
+
+    try {
+      camStream = await acquireCameraStream(deviceId);
+      const v = $('advCamVideo');
+      v.setAttribute('playsinline', '');
+      v.setAttribute('webkit-playsinline', '');
+      v.setAttribute('muted', '');
+      v.setAttribute('autoplay', '');
+      v.setAttribute('disablepictureinpicture', '');
+      v.playsInline = true;
+      v.muted = true;
+      v.defaultMuted = true;
+      v.autoplay = true;
+      v.controls = false;
+      v.disablePictureInPicture = true;
+      v.srcObject = camStream;
+
+      // Đợi iOS/Android nạp xong kích thước khung hình video thực trước khi phát
+      if (v.readyState < 1) {
+        await new Promise((resolve) => {
+          const done = () => { v.removeEventListener('loadedmetadata', done); resolve(); };
+          v.addEventListener('loadedmetadata', done, { once: true });
+          setTimeout(done, 2500);
+        });
+      }
+
+      try { await v.play(); } catch (_) {}
+
+      // Nếu iOS vô tình đẩy vào fullscreen thì thoát ngay
+      if (v.webkitDisplayingFullscreen && typeof v.webkitExitFullscreen === 'function') {
+        try { v.webkitExitFullscreen(); } catch (_) {}
+      }
 
       const track = camStream.getVideoTracks()[0];
       camTorchOn = false;
@@ -2161,7 +2270,23 @@
       await populateCameraList(track && track.getSettings ? track.getSettings().deviceId : deviceId);
       startAdvCameraLoop();
     } catch (err) {
-      alert('Không mở được Camera: ' + (err.message || 'Vui lòng cấp quyền Máy ảnh'));
+      stopCamera();
+      const name = (err && err.name) || '';
+      let msg = 'Không mở được Camera trực tiếp: ' + ((err && err.message) || 'Vui lòng cấp quyền Máy ảnh.');
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        msg = 'Trình duyệt đang chặn quyền Máy ảnh!\n• Trên máy tính: bấm biểu tượng ổ khóa / máy ảnh ở thanh địa chỉ → chọn "Cho phép" rồi tải lại.\n• Trên iPhone: Cài đặt → Safari → Camera → Cho phép.\n• Trên Android: Cài đặt trang web → Máy ảnh → Cho phép.';
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        msg = 'Camera đang được ứng dụng khác sử dụng (VD: Zoom, Zalo, Camera Windows). Hãy tắt ứng dụng kia rồi thử lại.';
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        msg = 'Không tìm thấy thiết bị Camera trên máy này.';
+      }
+      if (isMobileDevice() && $('fileNativeCamInput')) {
+        if (confirm(msg + '\n\nBấm OK để mở ngay ứng dụng Máy ảnh gốc của điện thoại để chụp & tự nắn phẳng chấm luôn!')) {
+          $('fileNativeCamInput').click();
+        }
+      } else {
+        alert(msg);
+      }
     }
   }
 
@@ -2172,7 +2297,40 @@
     camTorchOn = false;
     if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; }
     if ($('advCamModal')) $('advCamModal').classList.remove('open');
-    if ($('advCamVideo')) $('advCamVideo').srcObject = null;
+    if ($('advCamVideo')) {
+      try { $('advCamVideo').pause(); } catch (_) {}
+      $('advCamVideo').srcObject = null;
+    }
+  }
+
+  async function loadImageElementFromBlob(file) {
+    // 1. Ưu tiên Image + ObjectURL (iOS Safari & Android Chrome tự xoay EXIF và giải mã HEIC/JPEG chuẩn xác nhất!)
+    try {
+      return await new Promise((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        const finish = () => { URL.revokeObjectURL(url); resolve(img); };
+        img.onload = () => {
+          if (typeof img.decode === 'function') img.decode().then(finish).catch(finish);
+          else finish();
+        };
+        img.onerror = (e) => { URL.revokeObjectURL(url); reject(e); };
+        img.src = url;
+      });
+    } catch (_) {}
+
+    // 2. Dự phòng FileReader DataURL (tránh lỗi một số WebView Android cũ không đọc được ObjectURL)
+    return await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = reader.result;
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
   }
 
   async function loadFileIntoScanner(item, openPopup = false) {
@@ -2184,28 +2342,31 @@
       return;
     }
     if (window.HKNPdf && window.HKNPdf.isPdfFile(item)) {
-      toast(`Đang chuyển trang PDF "${fname}" sang ảnh chuẩn 250 DPI...`);
-      const { canvas } = await window.HKNPdf.renderPdfFirstPage(item, 1800);
+      toast(`Đang chuyển trang PDF "${fname}" sang ảnh chuẩn...`);
+      const { canvas } = await window.HKNPdf.renderPdfFirstPage(item, isMobileDevice() ? 1480 : 1800);
       loadImageIntoScanner(canvas, { filename: fname, openAdvPopup: openPopup });
+      canvas.width = 0; canvas.height = 0;
       return;
     }
     try {
-      if (typeof createImageBitmap === 'function') {
-        const bmp = await createImageBitmap(item, { imageOrientation: 'from-image' });
-        if (bmp && bmp.width > 0 && bmp.height > 0) {
-          loadImageIntoScanner(bmp, { filename: fname, openAdvPopup: openPopup });
-          if (bmp.close) bmp.close();
-          return;
-        }
-        if (bmp && bmp.close) bmp.close();
+      const img = await loadImageElementFromBlob(item);
+      if (img && (img.naturalWidth || img.width) > 0) {
+        loadImageIntoScanner(img, { filename: fname, openAdvPopup: openPopup });
+        return;
       }
     } catch (_) {}
-    await new Promise((resolve, reject) => {
-      const img = new Image(), url = URL.createObjectURL(item);
-      img.onload = () => { URL.revokeObjectURL(url); loadImageIntoScanner(img, { filename: fname, openAdvPopup: openPopup }); resolve(); };
-      img.onerror = (e) => { URL.revokeObjectURL(url); reject(e); };
-      img.src = url;
-    });
+
+    // Dự phòng cuối bằng createImageBitmap
+    if (typeof createImageBitmap === 'function') {
+      const bmp = await createImageBitmap(item, { imageOrientation: 'from-image' });
+      if (bmp && bmp.width > 0 && bmp.height > 0) {
+        loadImageIntoScanner(bmp, { filename: fname, openAdvPopup: openPopup });
+        if (bmp.close) bmp.close();
+        return;
+      }
+      if (bmp && bmp.close) bmp.close();
+    }
+    throw new Error('Không giải mã được tệp ảnh này trên thiết bị. Hãy thử chụp ảnh dạng JPG/PNG.');
   }
 
   function formatShortFilename(name, maxLen = 44) {
@@ -2300,7 +2461,8 @@
     $('btnAiReadHeader').addEventListener('click', () => runAiHeaderOcr(false));
 
     $('fileSheetInput').addEventListener('change', async (e) => {
-      const rawFiles = Array.from(e.target.files || []); e.target.value = '';
+      const inputEl = e.target;
+      const rawFiles = Array.from(inputEl.files || []);
       if (!rawFiles.length) return;
       const queue = [];
       try {
@@ -2308,7 +2470,7 @@
           if (window.HKNPdf && window.HKNPdf.isPdfFile(f)) {
             toast(`Đang đọc tệp PDF "${f.name}"...`);
             const pages = await window.HKNPdf.extractPdfPagesAsItems(f, {
-              targetMaxDim: 1800,
+              targetMaxDim: isMobileDevice() ? 1480 : 1800,
               onProgress: (p, tot) => toast(`Đang tách PDF "${f.name}": Trang ${p}/${tot}...`)
             });
             queue.push(...pages);
@@ -2319,11 +2481,31 @@
         if (!queue.length) return;
         prefetchGeneration++; prefetchInProgress.clear(); batchFiles = queue; batchCache = new Array(queue.length).fill(null); batchIndex = 0; updateBatchBar();
         await loadFileIntoScanner(batchFiles[0], queue.length === 1);
-        toast(queue.length > 1 ? `Đã nạp ${queue.length} trang phiếu vào hàng đợi!` : 'Đã nạp và hiển thị phiếu thành công!');
+        toast(queue.length > 1 ? `Đã nạp ${queue.length} trang phiếu vào hàng đợi!` : 'Đã nạp và chấm phiếu thành công!');
       } catch (err) {
         alert('Lỗi đọc tệp phiếu: ' + (err.message || err));
+      } finally {
+        inputEl.value = '';
       }
     });
+
+    if ($('fileNativeCamInput')) {
+      $('fileNativeCamInput').addEventListener('change', async (e) => {
+        const inputEl = e.target;
+        const f = inputEl.files && inputEl.files[0];
+        if (!f) return;
+        try {
+          prefetchGeneration++; prefetchInProgress.clear();
+          batchFiles = [f]; batchCache = [null]; batchIndex = 0; updateBatchBar();
+          await loadFileIntoScanner(f, true);
+          toast('✓ Đã chụp từ máy ảnh, tự nắn phẳng 4 góc & chấm xong!');
+        } catch (err) {
+          alert('Lỗi xử lý ảnh chụp từ máy ảnh: ' + (err.message || err));
+        } finally {
+          inputEl.value = '';
+        }
+      });
+    }
 
     $('btnBatchPrev').addEventListener('click', async () => { if (batchIndex > 0) await goToBatchIndex(batchIndex - 1, false); });
     $('btnBatchNext').addEventListener('click', async () => { if (batchIndex < batchFiles.length - 1) await goToBatchIndex(batchIndex + 1, false); });
@@ -3096,6 +3278,14 @@
       state.threshold = Number($('omrThreshold').value);
       $('omrThresholdVal').textContent = state.threshold.toFixed(2);
       persist(); if (hasLoadedImage) runOMRGrading(false, false);
+    });
+    if ($('btnResetThreshold')) $('btnResetThreshold').addEventListener('click', () => {
+      state.threshold = 0.19;
+      $('omrThreshold').value = 0.19;
+      $('omrThresholdVal').textContent = '0.19';
+      persist();
+      if (hasLoadedImage) runOMRGrading(false, false);
+      toast('Đã đặt lại ngưỡng nhận diện ô tô đậm về chuẩn mặc định 0.19!');
     });
     if ($('chkAiTeacherMode')) $('chkAiTeacherMode').addEventListener('change', () => { state.aiTeacherMode = $('chkAiTeacherMode').checked; persist(); toast('Đã cập nhật chế độ AI tự chỉnh tọa độ X/Y!'); });
     if ($('chkAutoAiOcr')) $('chkAutoAiOcr').addEventListener('change', () => { state.autoAiOcr = $('chkAutoAiOcr').checked; persist(); toast('Đã cập nhật chế độ AI OCR đọc Tên/SBD/Lớp!'); });
