@@ -5,6 +5,68 @@
   let dbPromise = null;
   let idbAvailable = typeof indexedDB !== 'undefined';
 
+  const DEVICE_API_KEY_LS = 'hkn_scantn_device_api_key_v1';
+
+  function loadDeviceApiKeyRecord() {
+    try {
+      const raw = localStorage.getItem(DEVICE_API_KEY_LS);
+      if (!raw) return { key: '', savedAt: 0, verifiedModel: '', verifiedAt: 0 };
+      const p = JSON.parse(raw);
+      return {
+        key: String((p && p.key) || '').trim(),
+        savedAt: Number(p && p.savedAt) || 0,
+        verifiedModel: String((p && p.verifiedModel) || '').trim(),
+        verifiedAt: Number(p && p.verifiedAt) || 0
+      };
+    } catch (_) {
+      return { key: '', savedAt: 0, verifiedModel: '', verifiedAt: 0 };
+    }
+  }
+
+  function saveDeviceApiKey(rawKey, meta = {}) {
+    const key = String(rawKey || '').trim();
+    const prev = loadDeviceApiKeyRecord();
+    const rec = key
+      ? {
+          key,
+          savedAt: Date.now(),
+          verifiedModel: meta.verifiedModel !== undefined ? String(meta.verifiedModel || '') : (prev.key === key ? prev.verifiedModel : ''),
+          verifiedAt: meta.verifiedAt !== undefined ? Number(meta.verifiedAt || 0) : (prev.key === key ? prev.verifiedAt : 0)
+        }
+      : { key: '', savedAt: Date.now(), verifiedModel: '', verifiedAt: 0 };
+    try {
+      if (key) localStorage.setItem(DEVICE_API_KEY_LS, JSON.stringify(rec));
+      else localStorage.removeItem(DEVICE_API_KEY_LS);
+    } catch (_) {}
+    idbPutBatch(STORE_KV, [['device_api_key', rec]]).catch(() => {});
+    return rec;
+  }
+
+  async function loadDeviceApiKeyRecordAsync() {
+    const lsRec = loadDeviceApiKeyRecord();
+    let idbRec = null;
+    try {
+      const r = await idbGet(STORE_KV, 'device_api_key');
+      if (r && typeof r === 'object') {
+        idbRec = {
+          key: String(r.key || '').trim(),
+          savedAt: Number(r.savedAt) || 0,
+          verifiedModel: String(r.verifiedModel || '').trim(),
+          verifiedAt: Number(r.verifiedAt) || 0
+        };
+      }
+    } catch (_) {}
+    if (lsRec.key && idbRec && idbRec.key) {
+      return (idbRec.savedAt > lsRec.savedAt) ? idbRec : lsRec;
+    }
+    if (lsRec.key) return lsRec;
+    if (idbRec && idbRec.key) {
+      try { localStorage.setItem(DEVICE_API_KEY_LS, JSON.stringify(idbRec)); } catch (_) {}
+      return idbRec;
+    }
+    return lsRec;
+  }
+
   function openDb() {
     if (!idbAvailable) return Promise.resolve(null);
     if (dbPromise) return dbPromise;
@@ -206,13 +268,17 @@
   }
 
   function loadState() {
+    let s;
     try {
       const raw = localStorage.getItem(window.HKN_CONFIG.storageKey);
-      if (!raw) return createDefaultState();
-      return normalizeStateObject(JSON.parse(raw));
+      s = raw ? normalizeStateObject(JSON.parse(raw)) : createDefaultState();
     } catch (_) {
-      return createDefaultState();
+      s = createDefaultState();
     }
+    const devRec = loadDeviceApiKeyRecord();
+    if (!s.geminiApiKey && devRec.key) s.geminiApiKey = devRec.key;
+    else if (s.geminiApiKey && !devRec.key) saveDeviceApiKey(s.geminiApiKey);
+    return s;
   }
 
   // Tách ảnh nặng (base64) ra IndexedDB để localStorage luôn siêu nhẹ (<200KB),
@@ -319,6 +385,14 @@
     }
     attachMediaToState(chosen, mediaMap);
 
+    // Bảo vệ 3 lớp mã API Key riêng theo thiết bị (không bao giờ mất khi đóng app hay cập nhật bản mới)
+    const devRec = await loadDeviceApiKeyRecordAsync();
+    if (!chosen.geminiApiKey && devRec && devRec.key) {
+      chosen.geminiApiKey = devRec.key;
+    } else if (chosen.geminiApiKey && (!devRec || devRec.key !== chosen.geminiApiKey)) {
+      saveDeviceApiKey(chosen.geminiApiKey);
+    }
+
     // Đồng bộ ngược lại lần đầu nếu dữ liệu cũ từ v3.0.0 còn nằm trong localStorage
     if (!idbStateRaw && chosen) {
       saveState(chosen);
@@ -385,6 +459,7 @@
     DEFAULT_CLASSES, createSampleKeys, defaultP2Answers, defaultP3Answers,
     createDefaultExam, createDefaultState, normalizeExam, normalizeStateObject,
     loadState, hydrateStateAsync, saveState,
+    saveDeviceApiKey, loadDeviceApiKeyRecord, loadDeviceApiKeyRecordAsync,
     computeExamMaxTotal, gradeSubmission
   };
 })();

@@ -3,6 +3,7 @@
   const OPTIONS = ['A', 'B', 'C', 'D'];
   const SUB_LABELS = ['a)', 'b)', 'c)', 'd)'];
   const isMobileDevice = () => /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') || window.innerWidth <= 820;
+  const isInAppBrowser = () => /Zalo|FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|Messenger/i.test(navigator.userAgent || '');
 
   let state = window.HKNStorage.loadState();
   let currentView = 'vHome';
@@ -923,7 +924,7 @@
       const { canvas } = await window.HKNPdf.renderPdfFirstPage(item, 1800);
       return canvas;
     }
-    const maxDim = isMobileDevice() ? 1480 : 1800;
+    const maxDim = isMobileDevice() ? 1680 : 1800;
     try {
       if (typeof createImageBitmap === 'function') {
         const bmp = await createImageBitmap(item, { imageOrientation: 'from-image' });
@@ -1232,7 +1233,7 @@
     const scanToken = ++currentScanToken;
     const ex = getActiveExam();
     const tpl = window.HKNTemplates.getTemplateById(state, ex ? ex.templateId : 'tpl_bgd4');
-    const maxDim = isMobileDevice() ? 1480 : 1800;
+    const maxDim = isMobileDevice() ? 1680 : 1800;
     const sc = Math.min(1, maxDim / Math.max(rawW, rawH));
 
     sourceCanvas.width = Math.max(1, Math.round(rawW * sc));
@@ -2085,11 +2086,11 @@
       }
     });
 
-    // 4. Khi khóa đủ 4/4 góc thực của phiếu -> vẽ khung nối xanh lá rực rỡ
+    // 4. Khi thấy đủ 4/4 góc thực: viền vàng cam nếu ảnh còn mờ/nghiêng/xa, chuyển XANH LÁ RỰC RỠ khi đạt đủ chuẩn nét 5 lớp!
     if (liveResult && liveResult.validQuad && liveResult.foundScreen && liveResult.foundScreen.every(Boolean)) {
       const pts = liveResult.foundScreen;
-      ctx.strokeStyle = '#22c55e';
-      ctx.lineWidth = 3.6;
+      ctx.strokeStyle = liveResult.qualityPassed ? '#22c55e' : '#f59e0b';
+      ctx.lineWidth = liveResult.qualityPassed ? 4.0 : 3.0;
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       for (let i = 1; i < 4; i++) ctx.lineTo(pts[i].x, pts[i].y);
@@ -2196,55 +2197,77 @@
         }
       }
 
-      camLastLiveResult = det ? { foundScreen, validQuad: det.validQuad } : null;
+      camLastLiveResult = det ? { foundScreen, validQuad: det.validQuad, qualityPassed: det.qualityPassed } : null;
       updateCornerDotsUI(foundScreen);
 
+      const holdBar = $('advCamHoldBar');
+      const holdFill = $('advCamHoldFill');
       const autoOn = $('chkAdvCamAuto') && $('chkAdvCamAuto').checked;
-      const warmedUp = (Date.now() - camOpenedAt) >= 700;
+      const warmedUp = (Date.now() - camOpenedAt) >= 850;
+      const REQUIRED_STEADY_TICKS = 4; // ~440ms giữ yên rõ nét tuyệt đối — không bao giờ chụp vội ảnh mờ!
 
-      // CHỈ ĐỦ ĐIỀU KIỆN DỪNG & CHỤP KHI KHỚP ĐÚNG 4/4 GÓC THỰC CỦA PHIẾU!
+      // CỔNG KIỂM ĐỊNH 5 LỚP: CHỈ DỪNG CAMERA CHẤM ĐIỂM KHI 4/4 GÓC KHỚP + RÕ NÉT + ĐẦY ĐỦ + KHÔNG NGHIÊNG + GIỮ YÊN!
       if (det && det.validQuad && det.hits === 4 && foundScreen.every(Boolean)) {
         camLastFoundRel = det.foundRel;
-        let isSteady = true;
-        if (camPrevQuadScreen) {
-          let maxDrift = 0;
-          for (let i = 0; i < 4; i++) {
-            const d = Math.hypot(foundScreen[i].x - camPrevQuadScreen[i].x, foundScreen[i].y - camPrevQuadScreen[i].y);
-            if (d > maxDrift) maxDrift = d;
+
+        if (!det.qualityPassed) {
+          camPrevQuadScreen = null;
+          camLiveLockCount = 0;
+          pill.classList.remove('locked');
+          pill.classList.add('warn');
+          pill.textContent = det.failMessage || '⚠ Canh thẳng và giữ chắc tay cho ảnh rõ nét hơn';
+          if (holdBar) holdBar.classList.remove('show');
+          if (holdFill) holdFill.style.width = '0%';
+        } else {
+          let isSteady = true;
+          if (camPrevQuadScreen) {
+            let maxDrift = 0;
+            for (let i = 0; i < 4; i++) {
+              const d = Math.hypot(foundScreen[i].x - camPrevQuadScreen[i].x, foundScreen[i].y - camPrevQuadScreen[i].y);
+              if (d > maxDrift) maxDrift = d;
+            }
+            isSteady = maxDrift <= 18;
           }
-          isSteady = maxDrift <= 28;
-        }
-        camPrevQuadScreen = foundScreen.map((p) => ({ x: p.x, y: p.y }));
+          camPrevQuadScreen = foundScreen.map((p) => ({ x: p.x, y: p.y }));
 
-        if (warmedUp && isSteady) camLiveLockCount++;
-        else camLiveLockCount = 1;
+          if (warmedUp && isSteady) camLiveLockCount = Math.min(REQUIRED_STEADY_TICKS, camLiveLockCount + 1);
+          else camLiveLockCount = 1;
 
-        pill.classList.add('locked');
-        pill.textContent = autoOn
-          ? (camLiveLockCount >= 2 ? '✓ Khớp chuẩn 4/4 góc — Đang chụp & nắn phẳng!' : '✓ Đã khớp 4/4 góc — Giữ yên 0.1s...')
-          : '✓ Khớp đủ 4/4 góc phiếu! Bấm 📸 để chụp ngay';
+          pill.classList.remove('warn');
+          pill.classList.add('locked');
+          const pct = Math.round((camLiveLockCount / REQUIRED_STEADY_TICKS) * 100);
+          if (holdBar) holdBar.classList.toggle('show', autoOn);
+          if (holdFill) holdFill.style.width = `${pct}%`;
 
-        if (autoOn && warmedUp && camLiveLockCount >= 2) {
-          camSnapping = true;
-          clearInterval(camLiveTimer); camLiveTimer = 0;
-          clearInterval(camKeepAliveTimer); camKeepAliveTimer = 0;
-          const stage = $('advCamModal').querySelector('.adv-cam-stage');
-          if (stage) { stage.classList.remove('snap-flash'); void stage.offsetWidth; stage.classList.add('snap-flash'); }
-          playSnapBeep();
-          setTimeout(() => captureFromAdvCameraAndGrade(), 50);
-          return;
+          if (!autoOn) {
+            pill.textContent = '✓ Ảnh đạt chuẩn nét 4/4 góc! Bấm 📸 để chụp ngay';
+          } else if (camLiveLockCount >= REQUIRED_STEADY_TICKS) {
+            pill.textContent = '✓ Ảnh rõ nét chuẩn 4/4 góc — Đang chụp & chấm!';
+            camSnapping = true;
+            clearInterval(camLiveTimer); camLiveTimer = 0;
+            clearInterval(camKeepAliveTimer); camKeepAliveTimer = 0;
+            const stage = $('advCamModal').querySelector('.adv-cam-stage');
+            if (stage) { stage.classList.remove('snap-flash'); void stage.offsetWidth; stage.classList.add('snap-flash'); }
+            playSnapBeep();
+            setTimeout(() => captureFromAdvCameraAndGrade(), 50);
+            return;
+          } else {
+            pill.textContent = `✓ Đạt chuẩn nét! Giữ yên (${camLiveLockCount}/${REQUIRED_STEADY_TICKS})...`;
+          }
         }
       } else {
         camLastFoundRel = null;
         camPrevQuadScreen = null;
         camLiveLockCount = 0;
-        pill.classList.remove('locked');
+        pill.classList.remove('locked', 'warn');
+        if (holdBar) holdBar.classList.remove('show');
+        if (holdFill) holdFill.style.width = '0%';
         const h = det ? det.hits : 0;
         if (h === 3) {
           const missIdx = foundScreen.findIndex((p) => !p);
           pill.textContent = `Đã khớp 3/4 góc — Đưa góc ${CORNER_NAMES[missIdx] || 'còn lại'} vào ô sáng`;
         } else if (h > 0) {
-          pill.textContent = `Đã khớp ${h}/4 góc — Canh đủ 4 ô vuông đen vào 4 khung sáng`;
+          pill.textContent = `Đã khớp ${h}/4 góc — Canh từ từ đủ 4 góc đen vào 4 khung sáng`;
         } else {
           pill.textContent = 'Đưa 4 ô vuông đen ở 4 góc phiếu vào 4 khung sáng';
         }
@@ -2268,7 +2291,7 @@
       sH = Math.min(vidH - sy, Math.ceil((camLastRoiRel.y1 - camLastRoiRel.y0) * vidH));
     }
 
-    const maxDim = isMobileDevice() ? 1480 : 1800;
+    const maxDim = isMobileDevice() ? 1680 : 1800;
     const sc = Math.min(1, maxDim / Math.max(sW, sH));
     const snap = document.createElement('canvas');
     snap.width = Math.max(1, Math.round(sW * sc));
@@ -2370,6 +2393,17 @@
     v.autoplay = true;
     v.controls = false;
     v.disablePictureInPicture = true;
+    v.disableRemotePlayback = true;
+    v.setAttribute('x-webkit-airplay', 'deny');
+    if (!v._hknInlineGuarded) {
+      v._hknInlineGuarded = true;
+      v.addEventListener('webkitbeginfullscreen', () => {
+        try { if (typeof v.webkitExitFullscreen === 'function') v.webkitExitFullscreen(); } catch (_) {}
+      });
+      v.addEventListener('enterpictureinpicture', () => {
+        try { if (document.pictureInPictureElement && document.exitPictureInPicture) document.exitPictureInPicture(); } catch (_) {}
+      });
+    }
 
     try {
       camStream = await acquireCameraStream(deviceId);
@@ -2441,6 +2475,8 @@
     if ($('advCamSwipeHint')) {
       $('advCamSwipeHint').classList.remove('show', 'ready');
     }
+    if ($('advCamHoldBar')) $('advCamHoldBar').classList.remove('show');
+    if ($('advCamHoldFill')) $('advCamHoldFill').style.width = '0%';
     if ($('advCamVideo')) {
       try { $('advCamVideo').pause(); } catch (_) {}
       $('advCamVideo').srcObject = null;
@@ -2567,7 +2603,7 @@
     }
     if (window.HKNPdf && window.HKNPdf.isPdfFile(item)) {
       toast(`Đang chuyển trang PDF "${fname}" sang ảnh chuẩn...`);
-      const { canvas } = await window.HKNPdf.renderPdfFirstPage(item, isMobileDevice() ? 1480 : 1800);
+      const { canvas } = await window.HKNPdf.renderPdfFirstPage(item, isMobileDevice() ? 1680 : 1800);
       loadImageIntoScanner(canvas, { filename: fname, openAdvPopup: openPopup });
       canvas.width = 0; canvas.height = 0;
       return;
@@ -2703,7 +2739,7 @@
           if (window.HKNPdf && window.HKNPdf.isPdfFile(f)) {
             toast(`Đang đọc tệp PDF "${f.name}"...`);
             const pages = await window.HKNPdf.extractPdfPagesAsItems(f, {
-              targetMaxDim: isMobileDevice() ? 1480 : 1800,
+              targetMaxDim: isMobileDevice() ? 1680 : 1800,
               onProgress: (p, tot) => toast(`Đang tách PDF "${f.name}": Trang ${p}/${tot}...`)
             });
             queue.push(...pages);
@@ -3324,10 +3360,15 @@
     const el = $('geminiKeyTestStatus');
     if (!el) return;
     const k = String(state.geminiApiKey || '').trim();
-    el.className = 'key-test-status';
-    el.textContent = k
-      ? `🔑 Đã lưu mã Key (${maskGeminiKey(k)}) — Bấm "🔍 Kiểm tra Key" để xác nhận kết nối.`
-      : 'Chưa gắn Key — Đang chạy chế độ OCR cục bộ miễn phí.';
+    const rec = (window.HKNStorage && window.HKNStorage.loadDeviceApiKeyRecord) ? window.HKNStorage.loadDeviceApiKeyRecord() : null;
+    if (k) {
+      el.className = 'key-test-status ok';
+      const mdlTxt = (rec && rec.key === k && rec.verifiedModel) ? ` · ${rec.verifiedModel}` : '';
+      el.textContent = `✅ Đã tự động lưu vĩnh viễn trên máy này (${maskGeminiKey(k)}${mdlTxt}) — Các lần mở sau tự dùng, không cần nhập lại.`;
+    } else {
+      el.className = 'key-test-status';
+      el.textContent = 'Chưa gắn Key — Dán mã vào ô trên sẽ tự động lưu vĩnh viễn trên máy này (hoặc để trống chạy OCR cục bộ).';
+    }
   }
 
   function updateComputePoolBadge() {
@@ -3496,10 +3537,14 @@
             state.exams.unshift(inc); activeExamId = inc.id; persist(); toast(`Đã nhận thêm bài "${inc.name}"!`);
           } else if (Array.isArray(p.exams)) {
             if (!confirm('Khôi phục toàn bộ sẽ thay thế dữ liệu hiện tại. Tiếp tục?')) return;
+            const keepDeviceKey = String(state.geminiApiKey || (window.HKNStorage.loadDeviceApiKeyRecord && window.HKNStorage.loadDeviceApiKeyRecord().key) || '').trim();
             state = Object.assign(window.HKNStorage.createDefaultState(), p);
+            if (!String(state.geminiApiKey || '').trim() && keepDeviceKey) {
+              state.geminiApiKey = keepDeviceKey;
+            }
             state.exams = state.exams.map(window.HKNStorage.normalizeExam);
             activeExamId = state.exams[0] ? state.exams[0].id : null;
-            persist(); applyTheme(); toast('Đã khôi phục dữ liệu!');
+            persist(); applyTheme(); syncSettingsInputs(); toast('Đã khôi phục dữ liệu (giữ nguyên API Key trên máy này)!');
           } else throw new Error('Sai định dạng tệp HKN-ScanTN');
         } catch (err) { alert(err.message || err); }
       };
@@ -3523,13 +3568,43 @@
     if ($('chkAiTeacherMode')) $('chkAiTeacherMode').addEventListener('change', () => { state.aiTeacherMode = $('chkAiTeacherMode').checked; persist(); toast('Đã cập nhật chế độ AI tự chỉnh tọa độ X/Y!'); });
     if ($('chkAutoAiOcr')) $('chkAutoAiOcr').addEventListener('change', () => { state.autoAiOcr = $('chkAutoAiOcr').checked; persist(); toast('Đã cập nhật chế độ AI OCR đọc Tên/SBD/Lớp!'); });
     if ($('chkAdvResultPopup')) $('chkAdvResultPopup').addEventListener('change', () => { state.advResultPopup = $('chkAdvResultPopup').checked; persist(); toast('Đã cập nhật chế độ màn hình kết quả Xem nâng cao!'); });
-    if ($('btnSaveGeminiKey')) $('btnSaveGeminiKey').addEventListener('click', () => {
-      const cleaned = $('geminiApiKeyInput').value.trim();
-      $('geminiApiKeyInput').value = cleaned;
+    let keyAutoSaveTimer = 0;
+    const commitApiKeyToDevice = (showToast = false, meta = {}) => {
+      const inp = $('geminiApiKeyInput');
+      if (!inp) return;
+      const cleaned = inp.value.trim();
+      if (inp.value !== cleaned) inp.value = cleaned;
+      const changed = state.geminiApiKey !== cleaned;
       state.geminiApiKey = cleaned;
+      if (window.HKNStorage && window.HKNStorage.saveDeviceApiKey) {
+        window.HKNStorage.saveDeviceApiKey(cleaned, meta);
+      }
       persist();
       updateGeminiKeyStatusIdle();
-      toast(state.geminiApiKey ? 'Đã lưu Gemini Vision API Key! Bấm "🔍 Kiểm tra Key" để thử kết nối.' : 'Đã xóa Key — chuyển về chế độ Tesseract OCR miễn phí 100%.');
+      if (showToast || changed) {
+        toast(cleaned
+          ? '✅ Đã tự động lưu vĩnh viễn API Key trên máy này — Lần sau mở tự dùng ngay!'
+          : 'Đã xóa API Key khỏi máy — chuyển về chế độ OCR cục bộ.');
+      }
+    };
+
+    if ($('geminiApiKeyInput')) {
+      $('geminiApiKeyInput').addEventListener('input', () => {
+        clearTimeout(keyAutoSaveTimer);
+        keyAutoSaveTimer = setTimeout(() => commitApiKeyToDevice(false), 500);
+      });
+      $('geminiApiKeyInput').addEventListener('paste', () => {
+        setTimeout(() => commitApiKeyToDevice(true), 60);
+      });
+      $('geminiApiKeyInput').addEventListener('blur', () => {
+        clearTimeout(keyAutoSaveTimer);
+        commitApiKeyToDevice(false);
+      });
+    }
+
+    if ($('btnSaveGeminiKey')) $('btnSaveGeminiKey').addEventListener('click', () => {
+      clearTimeout(keyAutoSaveTimer);
+      commitApiKeyToDevice(true);
     });
 
     if ($('btnTestGeminiKey')) $('btnTestGeminiKey').addEventListener('click', async () => {
@@ -3554,14 +3629,15 @@
       try {
         const res = await window.HKNAiOcr.testGeminiApiKey(keyVal);
         if (res.ok) {
-          // Tự động lưu luôn Key vừa kiểm tra thành công để giáo viên không quên bấm Lưu!
-          if (state.geminiApiKey !== keyVal) {
-            state.geminiApiKey = keyVal;
-            persist();
+          // Lưu vĩnh viễn 3 lớp ngay khi kiểm tra thành công (localStorage + IndexedDB + state)
+          state.geminiApiKey = keyVal;
+          if (window.HKNStorage && window.HKNStorage.saveDeviceApiKey) {
+            window.HKNStorage.saveDeviceApiKey(keyVal, { verifiedModel: res.model || '', verifiedAt: Date.now() });
           }
+          persist();
           if (statusEl) {
             statusEl.className = 'key-test-status ok';
-            statusEl.textContent = res.message + ' (Đã tự động lưu Key)';
+            statusEl.textContent = res.message + ' (Đã lưu vĩnh viễn trên máy này)';
           }
           toast(`✓ Kết nối Gemini thành công (${res.model} · ${res.latencyMs}ms)!`);
         } else {
@@ -3630,6 +3706,22 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    if (isInAppBrowser() && $('inAppBrowserBanner')) {
+      $('inAppBrowserBanner').style.display = 'flex';
+      if ($('btnCopyAppLinkInApp')) {
+        $('btnCopyAppLinkInApp').addEventListener('click', () => {
+          const url = location.href;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(url).then(() => toast('✓ Đã chép link! Hãy mở Safari / Chrome và dán để dùng Camera mượt nhất.')).catch(() => prompt('Sao chép đường link này mở bằng Safari / Chrome:', url));
+          } else {
+            prompt('Sao chép đường link này mở bằng Safari / Chrome:', url);
+          }
+        });
+      }
+      if ($('btnDismissInAppBanner')) {
+        $('btnDismissInAppBanner').addEventListener('click', () => { $('inAppBrowserBanner').style.display = 'none'; });
+      }
+    }
     $('hdrVersion').textContent = window.HKN_CONFIG.version;
     $('drawerVer').textContent = window.HKN_CONFIG.version;
     $('aboutVersion').textContent = window.HKN_CONFIG.version;

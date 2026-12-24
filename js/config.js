@@ -1,7 +1,7 @@
 window.HKN_CONFIG = {
   appName: 'HKN-ScanTN',
   fullTitle: 'HKN-ScanTN - Chấm thi Trắc nghiệm AI',
-  version: '3.3.13',
+  version: '3.3.14',
   author: 'Huỳnh Khánh Nhi',
   githubUser: 'huynhkhanhnhi',
   githubRepo: 'HKN-ScanTN',
