@@ -1,6 +1,6 @@
 [package]
 name = "hkn-scantn"
-version = "3.3.8"
+version = "3.3.11"
 description = "HKN-ScanTN - Phan mem quet va cham thi trac nghiem - Huynh Khanh Nhi"
 authors = ["Huynh Khanh Nhi"]
 license = "MIT"
